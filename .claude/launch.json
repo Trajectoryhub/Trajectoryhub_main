@@ -1,6 +1,7 @@
 {
   "version": "0.0.1",
   "configurations": [
-    { "name": "trajectoryhub", "runtimeExecutable": "python3", "runtimeArgs": ["-m", "http.server", "8642"], "port": 8642 }
+    { "name": "trajectoryhub", "runtimeExecutable": ".venv/bin/python", "runtimeArgs": ["server.py", "--port", "8642"], "port": 8642 },
+    { "name": "trajectoryhub-https", "runtimeExecutable": ".venv/bin/python", "runtimeArgs": ["server.py", "--tls", "--port", "8643"], "port": 8643, "url": "https://localhost:8643" }
   ]
 }

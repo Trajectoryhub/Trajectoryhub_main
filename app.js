@@ -1,6 +1,7 @@
 /* Trajectory Hub — cash-flow network
- * Data lives in IndexedDB (a browser NoSQL document store). Every document is
- * encrypted with AES-256-GCM using a key derived from the user's passphrase. */
+ * Data lives in PostgreSQL behind server.py. Every document is encrypted in the
+ * browser with AES-256-GCM (key derived from the user's passphrase) before it is
+ * sent, so the database only ever holds ciphertext. */
 (() => {
 'use strict';
 
@@ -25,6 +26,9 @@ const DEFAULT_INFLOW_TYPES = [
   ['benefits', 'Government Benefits', '🏛️'], ['side', 'Side Hustle', '⚡'],
   ['gift', 'Gifts / Support', '🎁'], ['other', 'Other', '💰'],
 ];
+// inflow types whose account balances count as Investments (until the user sets the flag themselves)
+const INVEST_TYPES = new Set(['investment', 'pension']);
+const isInvestType = t => (typeof t?.investment === 'boolean' ? t.investment : INVEST_TYPES.has(t?.id));
 const DEFAULT_LOAN_TYPES = [
   ['mortgage', 'Mortgage', '🏠'], ['auto', 'Auto Loan', '🚗'], ['student', 'Student Loan', '🎓'],
   ['personal', 'Personal Loan', '💵'], ['credit', 'Credit Card', '💳'], ['heloc', 'HELOC', '🏡'],
@@ -71,7 +75,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const emptyState = () => ({
   inflows: [], loans: [], bills: [], flows: [],
   categories: defaultCategories(), inflowTypes: seedTypes(DEFAULT_INFLOW_TYPES), loanTypes: seedTypes(DEFAULT_LOAN_TYPES),
-  frequencies: seedFrequencies(), settings: { currency: 'USD', icons: [...DEFAULT_ICONS] },
+  frequencies: seedFrequencies(), settings: { currency: 'AUD', icons: [...DEFAULT_ICONS] },
 });
 const COLL = { inflow: 'inflows', loan: 'loans', bill: 'bills', category: 'categories', flow: 'flows',
   inflowType: 'inflowTypes', loanType: 'loanTypes', frequency: 'frequencies' };
@@ -82,13 +86,17 @@ const KIND_LABEL = { inflow: 'inflow', loan: 'loan', bill: 'bill', category: 'ca
 const cap1 = s => s[0].toUpperCase() + s.slice(1);
 
 /* ------------------------------------------------------------------ */
-/* Encrypted NoSQL store (IndexedDB + WebCrypto)                       */
+/* Encrypted document store (PostgreSQL via server.py + WebCrypto)     */
 /* ------------------------------------------------------------------ */
+// Every document is encrypted here in the browser before it is sent, so PostgreSQL
+// only stores ciphertext. One PBKDF2 run gives 64 bytes: the first 32 are the
+// AES-256-GCM key (identical to the key earlier IndexedDB vaults used), the other 32
+// are the API token the server checks (it keeps only a SHA-256 hash of it).
 const Store = (() => {
-  const DB_NAME = 'trajectoryhub', DB_VER = 2, ITER = 310000;
+  const ITER = 310000, LEGACY_DB = 'trajectoryhub';
   const COLLECTIONS = ['inflows', 'loans', 'bills', 'categories', 'flows', 'inflowTypes', 'loanTypes', 'frequencies'];
   const te = new TextEncoder(), td = new TextDecoder();
-  let db = null, key = null, meta = null;
+  let key = null, token = null, meta = null, legacy = null, preload = null;
 
   const b64 = buf => {
     const bytes = new Uint8Array(buf); let s = '';
@@ -96,27 +104,27 @@ const Store = (() => {
     return btoa(s);
   };
   const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
-  const req = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
-  const tx = (stores, mode, fn) => new Promise((res, rej) => {
-    const t = db.transaction(stores, mode); let out;
-    t.oncomplete = () => res(out); t.onerror = () => rej(t.error); t.onabort = () => rej(t.error);
-    out = fn(t);
-  });
 
-  function open() {
-    return new Promise((res, rej) => {
-      const r = indexedDB.open(DB_NAME, DB_VER);
-      r.onupgradeneeded = () => {
-        for (const c of [...COLLECTIONS, 'meta'])
-          if (!r.result.objectStoreNames.contains(c)) r.result.createObjectStore(c, { keyPath: 'id' });
-      };
-      r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error);
-    });
+  async function api(method, path, body) {
+    const headers = { 'X-Requested-With': 'trajectoryhub' };
+    if (token) headers.Authorization = 'Bearer ' + token;
+    if (body !== undefined) headers['Content-Type'] = 'application/json';
+    let r;
+    try {
+      r = await fetch('api/' + path, { method, headers, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
+    } catch { throw Object.assign(new Error('Cannot reach the Trajectory Hub server'), { status: 0 }); }
+    const out = await r.json().catch(() => ({}));
+    if (!r.ok) throw Object.assign(new Error(out.error || `Server error ${r.status}`), { status: r.status });
+    return out;
   }
-  async function deriveKey(pass, salt, iterations) {
-    const base = await crypto.subtle.importKey('raw', te.encode(pass), 'PBKDF2', false, ['deriveKey']);
-    return crypto.subtle.deriveKey({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, base,
-      { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
+
+  async function derive(pass, salt, iterations) {
+    const base = await crypto.subtle.importKey('raw', te.encode(pass), 'PBKDF2', false, ['deriveBits']);
+    const bits = new Uint8Array(await crypto.subtle.deriveBits({ name: 'PBKDF2', salt, iterations, hash: 'SHA-256' }, base, 512));
+    const k = await crypto.subtle.importKey('raw', bits.subarray(0, 32), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt']);
+    const t = b64(bits.subarray(32));
+    bits.fill(0);
+    return { k, t };
   }
   // Additional authenticated data binds each ciphertext to its collection + id,
   // so records cannot be swapped between slots without detection.
@@ -129,66 +137,113 @@ const Store = (() => {
     const pt = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(rec.iv), additionalData: te.encode(aad) }, k, unb64(rec.ct));
     return JSON.parse(td.decode(pt));
   }
+  const checkOk = async (k, check) => { try { return (await open_(k, check, 'meta:check')).ok === 'trajectoryhub'; } catch { return false; } };
   const needKey = () => { if (!key) throw new Error('Vault is locked'); };
+  const sealDocs = (c, docs) => Promise.all(docs.map(async d => ({ id: d.id, ...(await seal(key, d, `${c}:${d.id}`)) })));
+
+  /* ---- one-time import of a vault that still lives in this browser's IndexedDB ---- */
+  const idbReq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
+  async function legacyOpen() {
+    if (!window.indexedDB) return null;
+    if (indexedDB.databases && !(await indexedDB.databases()).some(d => d.name === LEGACY_DB)) return null;
+    const db = await new Promise((res, rej) => {
+      const r = indexedDB.open(LEGACY_DB);
+      r.onupgradeneeded = () => r.transaction.abort();   // didn't exist: don't create it
+      r.onsuccess = () => res(r.result); r.onerror = () => res(null); r.onblocked = () => rej(new Error('IndexedDB is busy'));
+    });
+    if (!db) return null;
+    if (!db.objectStoreNames.contains('meta')) { db.close(); return null; }
+    const keyinfo = await idbReq(db.transaction('meta').objectStore('meta').get('keyinfo'));
+    if (!keyinfo) { db.close(); return null; }
+    return { db, keyinfo };
+  }
+  async function legacyRaw(db) {
+    const names = [...COLLECTIONS, 'meta'].filter(c => db.objectStoreNames.contains(c));
+    const t = db.transaction(names);
+    const docs = {};
+    for (const c of COLLECTIONS) docs[c] = names.includes(c) ? await idbReq(t.objectStore(c).getAll()) : [];
+    const settings = await idbReq(t.objectStore('meta').get('settings'));
+    docs.meta = settings ? [settings] : [];
+    // records were sealed with the same key and the same `collection:id` AAD, so the
+    // ciphertext moves across as-is; nothing is decrypted or re-encrypted.
+    for (const c in docs) docs[c] = docs[c].map(({ id, iv, ct }) => ({ id, iv, ct }));
+    return docs;
+  }
+  function legacyDelete() {
+    return new Promise(res => { const r = indexedDB.deleteDatabase(LEGACY_DB); r.onsuccess = r.onerror = r.onblocked = () => res(); });
+  }
 
   return {
-    supported: () => !!(window.indexedDB && window.crypto && crypto.subtle),
+    supported: () => !!(window.crypto && crypto.subtle && window.fetch),
     async init() {
-      db = await open();
-      meta = await tx(['meta'], 'readonly', t => req(t.objectStore('meta').get('keyinfo')));
-      return { hasVault: !!meta };
+      key = token = preload = null;
+      if (legacy) { legacy.db.close(); legacy = null; }
+      meta = await api('GET', 'vault');
+      if (!meta.hasVault) legacy = await legacyOpen().catch(() => null);
+      return { hasVault: meta.hasVault || !!legacy, migrating: !meta.hasVault && !!legacy };
     },
     async create(pass) {
       const salt = crypto.getRandomValues(new Uint8Array(16));
-      key = await deriveKey(pass, salt, ITER);
-      meta = { id: 'keyinfo', salt: b64(salt), iter: ITER, check: await seal(key, { ok: 'trajectoryhub' }, 'meta:check') };
-      await tx(['meta'], 'readwrite', t => t.objectStore('meta').put(meta));
+      const { k, t } = await derive(pass, salt, ITER);
+      await api('POST', 'vault', { salt: b64(salt), iter: ITER, check: await seal(k, { ok: 'trajectoryhub' }, 'meta:check'), auth: t });
+      key = k; token = t; meta = { hasVault: true, salt: b64(salt), iter: ITER };
     },
     async unlock(pass) {
-      const k = await deriveKey(pass, unb64(meta.salt), meta.iter);
-      try { if ((await open_(k, meta.check, 'meta:check')).ok !== 'trajectoryhub') return false; }
-      catch { return false; }
-      key = k; return true;
+      if (!meta.hasVault && legacy) {                       // first unlock after the move to PostgreSQL
+        const ki = legacy.keyinfo;
+        const { k, t } = await derive(pass, unb64(ki.salt), ki.iter);
+        if (!(await checkOk(k, ki.check))) return false;
+        const docs = await legacyRaw(legacy.db);
+        await api('POST', 'vault', { salt: ki.salt, iter: ki.iter, check: { iv: ki.check.iv, ct: ki.check.ct }, auth: t, docs });
+        key = k; token = t; meta = { hasVault: true, salt: ki.salt, iter: ki.iter };
+        // only remove the browser copy once the server returns every record
+        const data = await api('GET', 'data');
+        const n = o => Object.values(o).reduce((s, l) => s + l.length, 0);
+        const got = n(data.collections) + (data.settings ? 1 : 0);
+        if (got === n(docs)) { legacy.db.close(); legacy = null; await legacyDelete(); }
+        else console.warn(`Migration copied ${got} of ${n(docs)} records; the IndexedDB copy was kept.`);
+        preload = data;
+        return { migrated: got };
+      }
+      const { k, t } = await derive(pass, unb64(meta.salt), meta.iter);
+      token = t;
+      let data;
+      try { data = await api('GET', 'data'); }
+      catch (e) { token = null; if (e.status === 401) return false; throw e; }
+      if (!(await checkOk(k, data.check))) { token = null; return false; }
+      key = k; preload = data;
+      return true;
     },
-    lock() { key = null; },
+    lock() { key = token = preload = null; },
     async loadAll() {
       needKey();
-      const raw = await tx([...COLLECTIONS, 'meta'], 'readonly', t => {
-        const o = {};
-        for (const c of COLLECTIONS) o[c] = req(t.objectStore(c).getAll());
-        o.settings = req(t.objectStore('meta').get('settings'));
-        return o;
-      });
+      const data = preload || await api('GET', 'data');
+      preload = null;
       const out = {};
-      for (const c of COLLECTIONS) out[c] = await Promise.all((await raw[c]).map(r => open_(key, r, `${c}:${r.id}`)));
-      const s = await raw.settings;
-      out.settings = s ? await open_(key, s, 'meta:settings') : { currency: 'USD' };
+      for (const c of COLLECTIONS) out[c] = await Promise.all((data.collections[c] || []).map(r => open_(key, r, `${c}:${r.id}`)));
+      out.settings = data.settings ? await open_(key, data.settings, 'meta:settings') : { currency: 'AUD' };
       return out;
     },
     async put(c, docs) {
       needKey();
       docs = [].concat(docs);
-      const recs = await Promise.all(docs.map(async d => ({ id: d.id, ...(await seal(key, d, `${c}:${d.id}`)) })));
-      await tx([c], 'readwrite', t => recs.forEach(r => t.objectStore(c).put(r)));
+      if (docs.length) await api('PUT', 'docs/' + c, { docs: await sealDocs(c, docs) });
     },
     async remove(c, ids) {
+      needKey();
       ids = [].concat(ids);
-      if (ids.length) await tx([c], 'readwrite', t => ids.forEach(id => t.objectStore(c).delete(id)));
+      if (ids.length) await api('POST', 'delete/' + c, { ids });
     },
     async saveSettings(s) {
       needKey();
-      const rec = { id: 'settings', ...(await seal(key, s, 'meta:settings')) };
-      await tx(['meta'], 'readwrite', t => t.objectStore('meta').put(rec));
+      await api('PUT', 'docs/meta', { docs: [{ id: 'settings', ...(await seal(key, s, 'meta:settings')) }] });
     },
     async replaceAll(state) {
       needKey();
-      const recs = {};
-      for (const c of COLLECTIONS) recs[c] = await Promise.all(state[c].map(async d => ({ id: d.id, ...(await seal(key, d, `${c}:${d.id}`)) })));
-      const settings = { id: 'settings', ...(await seal(key, state.settings, 'meta:settings')) };
-      await tx([...COLLECTIONS, 'meta'], 'readwrite', t => {
-        for (const c of COLLECTIONS) { const os = t.objectStore(c); os.clear(); recs[c].forEach(r => os.put(r)); }
-        t.objectStore('meta').put(settings);
-      });
+      const docs = {};
+      for (const c of COLLECTIONS) docs[c] = await sealDocs(c, state[c]);
+      docs.meta = [{ id: 'settings', ...(await seal(key, state.settings, 'meta:settings')) }];
+      await api('POST', 'replace', { docs });
     },
     async exportBackup(state) {
       needKey();
@@ -201,12 +256,14 @@ const Store = (() => {
       }
       const pass = await askPass();
       if (!pass) throw new Error('Restore cancelled');
-      const k = await deriveKey(pass, unb64(file.salt), file.iter);
+      const { k } = await derive(pass, unb64(file.salt), file.iter);
       try { return await open_(k, file, 'backup'); } catch { throw new Error('Wrong passphrase for this backup'); }
     },
     async destroy() {
-      key = null; meta = null; if (db) db.close(); db = null;
-      await new Promise((res, rej) => { const r = indexedDB.deleteDatabase(DB_NAME); r.onsuccess = res; r.onerror = () => rej(r.error); r.onblocked = res; });
+      await api('DELETE', 'vault');
+      key = token = meta = preload = null;
+      if (legacy) { legacy.db.close(); legacy = null; }
+      await legacyDelete();
     },
   };
 })();
@@ -215,7 +272,7 @@ const Store = (() => {
 /* App state & persistence                                             */
 /* ------------------------------------------------------------------ */
 let state = null;
-const ui = { upOffset: 0, expanded: new Set(), sumLayout: 'flow', page: 'home', md: 'inflows', nextEdit: null, tab: 'inflows', editing: null, billFilter: 'all', layout: 'flow', particles: true, connect: false, selected: null, flowDraft: null };
+const ui = { upOffset: 0, upPay: 'all', expanded: new Set(), sumLayout: 'flow', page: 'home', md: 'inflows', nextEdit: null, tab: 'inflows', editing: null, billFilter: 'all', layout: 'flow', particles: true, connect: false, selected: null, flowDraft: null };
 const isMobile = () => window.matchMedia('(max-width: 860px)').matches;
 
 let writeChain = Promise.resolve();
@@ -226,7 +283,7 @@ function persist(fn) {
 
 const fmtCache = {};
 function money(v, compact) {
-  const cur = state?.settings?.currency || 'USD';
+  const cur = state?.settings?.currency || 'AUD';
   const k = cur + (compact ? 'c' : '') + (Math.abs(v) >= 1000 ? 'big' : '');
   fmtCache[k] ||= new Intl.NumberFormat(undefined, {
     style: 'currency', currency: cur, currencyDisplay: 'narrowSymbol',
@@ -343,6 +400,8 @@ const Tabs = {
         ${field('Amount received', num('amount', e.amount, 'required'))}
         ${field('Frequency', freqSelect('frequency', e.frequency))}
       </div>
+      ${field('Current balance', num('balance', e.balance))}
+      <p class="form-note">What the account holds today. Adds to <b>Cash in Hand</b>, or to <b>Investments</b> if its type counts as an investment.</p>
       ${formButtons(e, 'inflow')}
     </form>`;
     if (part === 'form') return form;
@@ -355,6 +414,7 @@ const Tabs = {
         <div class="item-main">
           <div class="item-name">${esc(i.name)}</div>
           <div class="item-sub">${esc(t.name)}${i.institution ? ' · ' + esc(i.institution) : ''}${acctTag(i.accountNumber)} · ${money(i.amount)} ${freqLabel(i.frequency)}</div>
+          ${i.balance ? `<div class="item-sub mono">Balance ${money(i.balance)}${isInvestType(t) ? ' · investment' : ''}</div>` : ''}
           ${bar(Math.min(c.frac, 1), statusClass('inflow', c.frac))}
           <div class="item-sub mono">${money(c.used)} of ${money(c.cap)}/mo allocated${c.frac > 1.001 ? ' · <b class="txt-bad">over-allocated</b>' : ''}</div>
         </div>${itemActions('inflow', i.id)}</div>`;
@@ -386,6 +446,7 @@ const Tabs = {
       </div>
       ${field('Next due date', `<input name="firstDue" type="date" value="${esc(e.firstDue)}">`)}
       <p class="form-note">Needed for schedules less often than monthly (quarterly, annual…) and to pin weekly payments to a weekday. Otherwise the due day is used.</p>
+      <label class="check"><input type="checkbox" name="autopay"${e.autopay ? ' checked' : ''}> Autopay enabled</label>
       ${formButtons(e, 'loan')}
     </form>`;
     if (part === 'form') return form;
@@ -396,7 +457,7 @@ const Tabs = {
       return `<div class="item${ui.selected === l.id ? ' selected' : ''}" data-id="${l.id}">
         <div class="item-icon hex" style="--c:${LOAN_COLOR}">${esc(t.icon)}</div>
         <div class="item-main">
-          <div class="item-name">${esc(l.name)}</div>
+          <div class="item-name">${esc(l.name)} ${l.autopay ? '<span class="tag">autopay</span>' : ''}</div>
           <div class="item-sub">${esc(t.name)}${l.lender ? ' · ' + esc(l.lender) : ''}${acctTag(l.accountNumber)} · ${money(l.payment)} ${freqLabel(l.frequency)}</div>
           <div class="item-sub mono">${l.balance ? money(l.balance) + ' owed' : ''}${l.rate ? ` @ ${(+l.rate).toFixed(2)}%` : ''}${payoff(l) ? ' · ' + payoff(l) : ''}</div>
           ${bar(c.frac, statusClass('loan', c.frac))}
@@ -621,13 +682,15 @@ function typeSection(kind, nodeKind, color, noun) {
       <div class="card-title">${e.id ? 'Edit ' : 'New '}${KIND_LABEL[kind]}</div>
       ${field('Name', `<input name="name" required maxlength="50" placeholder="${nodeKind === 'inflow' ? 'e.g. Brokerage Account' : 'e.g. Solar Panel Loan'}" value="${esc(e.name)}">`)}
       ${group('Icon', iconPicker(e.icon || (nodeKind === 'inflow' ? '💰' : '📄')))}
+      ${nodeKind === 'inflow' ? `<label class="check"><input type="checkbox" name="investment"${e.id ? (isInvestType(e) ? ' checked' : '') : ''}> Counts as investment</label>
+      <p class="form-note">Balances of accounts with this type are totalled under <b>Investments</b> instead of <b>Cash in Hand</b>.</p>` : ''}
       ${formButtons(e, kind)}
     </form>
     <div>
       <div class="md-list">${list.map(t => `<div class="item md-item${ui.editing?.id === t.id ? ' selected' : ''}">
         <div class="item-icon${nodeKind === 'loan' ? ' hex' : ''}" style="--c:${color}">${esc(t.icon)}</div>
         <div class="item-main"><div class="item-name">${esc(t.name)}</div>
-          <div class="item-sub">${usageText(masterUsage(kind, t.id), noun)}</div></div>
+          <div class="item-sub">${usageText(masterUsage(kind, t.id), noun)}${nodeKind === 'inflow' && isInvestType(t) ? ' · <span class="tag">investment</span>' : ''}</div></div>
         ${itemActions(kind, t.id)}</div>`).join('') || emptyList('Nothing here yet.')}</div>
       <button type="button" class="btn ghost sm md-restore" data-action="restore-defaults" data-kind="${kind}">↺ Restore missing defaults</button>
     </div></div>`;
@@ -741,19 +804,35 @@ function renderPanel() {
       <a class="btn primary sm" href="#/master/${ui.tab}">＋ New ${singular}</a></div>${Tabs[ui.tab]('list')}`;
 }
 
+function cashFigures() {
+  const invest = i => isInvestType(typeRec('inflow', i.type));
+  const sum = list => list.reduce((s, x) => s + (+x || 0), 0);
+  const today = todayDate();
+  const { rows } = upcomingFor(today.getFullYear(), today.getMonth());
+  return {
+    cash: sum(state.inflows.filter(i => !invest(i)).map(i => i.balance)),
+    investments: sum(state.inflows.filter(invest).map(i => i.balance)),
+    reserved: sum(rows.map(r => r.amount)),
+    stillDue: sum(rows.filter(r => r.date >= today).map(r => r.amount)),
+    payments: rows.length,
+  };
+}
 function renderStats() {
-  const M = metrics();
-  const inflow = state.inflows.reduce((s, i) => s + nodeNeed('inflow', i), 0);
-  const obligations = [...state.loans.map(l => ['loan', l]), ...state.bills.map(b => ['bill', b])];
-  const need = obligations.reduce((s, [k, it]) => s + nodeNeed(k, it), 0);
-  const funded = obligations.reduce((s, [k, it]) => s + Math.min(nodeNeed(k, it), M.inc.get(it.id) || 0), 0);
-  const net = inflow - need;
-  const chip = (label, val, cls = '') => `<div class="stat ${cls}"><span>${label}</span><b class="mono">${val}</b></div>`;
+  const f = cashFigures();
+  const month = todayDate().toLocaleDateString(undefined, { month: 'long' });
+  const short = f.cash < f.stillDue;
+  const chip = (label, val, cls, sub, title) =>
+    `<div class="stat ${cls}" title="${esc(title)}"><span>${label}</span><b class="mono">${val}</b><small>${sub}</small></div>`;
   $('#stats').innerHTML =
-    chip('Inflow / mo', money(inflow, true), 'good') +
-    chip('Obligations / mo', money(need, true), 'warn') +
-    chip('Funded', need ? Math.round((funded / need) * 100) + '%' : '—', funded >= need - 0.5 ? 'good' : 'warn') +
-    chip('Net / mo', money(net, true), net >= 0 ? 'good' : 'bad');
+    chip('Cash in Hand', money(f.cash, true), short ? 'bad' : 'good',
+      short ? `${money(f.stillDue - f.cash, true)} short of what's still due` : `${money(f.cash - f.stillDue, true)} free after bills`,
+      'Total current balance of your inflow accounts, excluding investment accounts') +
+    chip('Reserved cash for this month', money(f.reserved, true), 'warn',
+      `${money(f.stillDue, true)} still due in ${month}`,
+      `All ${f.payments} loan and bill payments scheduled in ${month} (mortgage, utilities, insurance…)`) +
+    chip('Investments', money(f.investments, true), 'invest',
+      `${state.inflows.filter(i => isInvestType(typeRec('inflow', i.type))).length} accounts`,
+      'Total current balance of accounts whose type counts as an investment');
 }
 
 function renderLegend() {
@@ -781,11 +860,12 @@ function saveItem(kind, d, form) {
   const n = v => (v === '' || v == null ? null : Math.max(0, +v));
   let doc;
   switch (kind) {
-    case 'inflow': doc = { name: d.name.trim(), type: d.type, institution: d.institution.trim(), accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency }; break;
-    case 'loan': doc = { name: d.name.trim(), type: d.type, lender: d.lender.trim(), accountNumber: (d.accountNumber || '').trim(), balance: n(d.balance), rate: n(d.rate), payment: n(d.payment), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', term: n(d.term) }; break;
+    case 'inflow': doc = { name: d.name.trim(), type: d.type, institution: d.institution.trim(), accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, balance: n(d.balance) }; break;
+    case 'loan': doc = { name: d.name.trim(), type: d.type, lender: d.lender.trim(), accountNumber: (d.accountNumber || '').trim(), balance: n(d.balance), rate: n(d.rate), payment: n(d.payment), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay, term: n(d.term) }; break;
     case 'bill': doc = { name: d.name.trim(), icon: d.icon || '🧾', categoryId: d.categoryId, accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay }; break;
     case 'category': doc = { name: d.name.trim(), color: d.color, icon: d.icon || '🏷️' }; break;
-    case 'inflowType': case 'loanType': doc = { name: d.name.trim(), icon: d.icon || (kind === 'inflowType' ? '💰' : '📄') }; break;
+    case 'inflowType': doc = { name: d.name.trim(), icon: d.icon || '💰', investment: !!d.investment }; break;
+    case 'loanType': doc = { name: d.name.trim(), icon: d.icon || '📄' }; break;
     case 'frequency': {
       const perYear = Number(d.perYear);
       if (!(perYear >= 0 && perYear <= 366)) return toast('Times per year must be between 0 and 366', 'error');
@@ -1007,12 +1087,13 @@ function wire() {
   $('#sumCollapseAll').onclick = () => { ui.expanded.clear(); S.setSelected(null); renderSummary(); S.refit(); };
   $('#sumFit').onclick = () => S.fit();
   $('#upcoming').addEventListener('click', onUpcomingClick);
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && isMobile() && ui.upDrawer && ui.page === 'home') setUpOpen(false); });
   if ('ResizeObserver' in window) {
-    let ro, lastH = 0;
+    let ro, last = '';
     new ResizeObserver(([en]) => {
-      const h = Math.round(en.contentRect.height);
-      if (!h || h === lastH) return;
-      lastH = h; clearTimeout(ro);
+      const w = Math.round(en.contentRect.width), h = Math.round(en.contentRect.height), key = w + 'x' + h;
+      if (!w || !h || key === last) return;
+      last = key; clearTimeout(ro);
       ro = setTimeout(() => { if (ui.page === 'home' && state) S.resize(); }, 120);
     }).observe($('#sumStage'));
   }
@@ -1083,12 +1164,13 @@ function recordInfo(d, card, links, actions = '') {
     rows = `<div class="tt-sub">${esc(t.name)}${it.institution ? ' · ' + esc(it.institution) : ''}</div>
       ${acct}
       <div class="tt-row"><span>Receives</span><b>${money(it.amount)} ${freqLabel(it.frequency)}</b></div>
+      ${it.balance ? `<div class="tt-row"><span>Balance</span><b>${money(it.balance)}</b></div>` : ''}
       <div class="tt-row"><span>Capacity</span><b>${money(c.cap)}/mo</b></div>
       <div class="tt-row"><span>Allocated</span><b class="${c.frac > 1.001 ? 'txt-bad' : ''}">${money(c.used)}/mo</b></div>
       <div class="tt-row"><span>Unallocated</span><b>${money(c.cap - c.used)}/mo</b></div>`;
   } else {
     const sub = d.kind === 'loan'
-      ? `${esc(typeRec('loan', it.type).name)}${it.lender ? ' · ' + esc(it.lender) : ''}`
+      ? `${esc(typeRec('loan', it.type).name)}${it.lender ? ' · ' + esc(it.lender) : ''}${it.autopay ? ' · autopay' : ''}`
       : `${catOf(it).icon} ${esc(catOf(it).name)}${it.autopay ? ' · autopay' : ''}`;
     rows = `<div class="tt-sub">${sub}</div>
       ${acct}
@@ -1738,7 +1820,15 @@ function upcomingFor(y, m) {
   return { rows, unscheduled };
 }
 const UP_KEY = 'trajectoryhub.upcomingOpen';
-const upOpen = () => { try { return localStorage.getItem(UP_KEY) !== '0'; } catch { return true; } };
+const upOpen = () => {
+  if (isMobile()) return !!ui.upDrawer;
+  try { return localStorage.getItem(UP_KEY) !== '0'; } catch { return true; }
+};
+function setUpOpen(open) {
+  if (isMobile()) ui.upDrawer = open;
+  else try { localStorage.setItem(UP_KEY, open ? '1' : '0'); } catch {}
+  renderUpcoming();
+}
 function relDay(n) {
   if (n === 0) return 'Today';
   if (n === 1) return 'Tomorrow';
@@ -1752,12 +1842,26 @@ function renderUpcoming() {
   const today = todayDate();
   const base = new Date(today.getFullYear(), today.getMonth() + ui.upOffset, 1);
   const y = base.getFullYear(), m = base.getMonth();
-  const { rows, unscheduled } = upcomingFor(y, m);
+  const { rows: all, unscheduled } = upcomingFor(y, m);
+  const autoRows = all.filter(r => r.item.autopay), manualRows = all.filter(r => !r.item.autopay);
+  const rows = ui.upPay === 'auto' ? autoRows : ui.upPay === 'manual' ? manualRows : all;
+  const sumOf = list => list.reduce((s, r) => s + r.amount, 0);
   const total = rows.reduce((s, r) => s + r.amount, 0);
   const left = rows.filter(r => r.date >= today);
   const leftTotal = left.reduce((s, r) => s + r.amount, 0);
   const open = upOpen();
   el.classList.toggle('collapsed', !open);
+  const isNow0 = ui.upOffset === 0;
+  if (!open) {
+    el.innerHTML = `<button type="button" class="up-tab" data-up="toggle" aria-expanded="false" title="Show upcoming payments">
+      <span class="up-tab-ico" aria-hidden="true">📅</span>
+      <span class="up-tab-count">${isNow0 ? left.length : rows.length}</span>
+      <span class="up-tab-label">Upcoming payments</span>
+      <span class="up-tab-due">${money(isNow0 ? leftTotal : total, true)}${isNow0 ? ' due' : ''}</span>
+      <span class="up-tab-chev" aria-hidden="true">«</span>
+    </button>`;
+    return;
+  }
   const monthLabel = base.toLocaleDateString(undefined, { month: 'long', year: 'numeric' });
   const wd = d => d.toLocaleDateString(undefined, { weekday: 'short' });
   const row = r => {
@@ -1765,11 +1869,13 @@ function renderUpcoming() {
     const n = dayDiff(today, r.date), when = n < 0 ? 'past' : n === 0 ? 'today' : n <= 7 ? 'soon' : '';
     const sub = loan ? `Loan · ${esc(typeRec('loan', item.type).name)}` : `Bill · ${esc(catOf(item).name)}`;
     const acct = maskAcct(item.accountNumber);
-    return `<button type="button" class="up-row ${when}" data-up="row" data-id="${item.id}" title="Show on the map">
+    return `<button type="button" class="up-row ${when}${item.autopay ? ' is-auto' : ' is-manual'}" data-up="row" data-id="${item.id}" title="Show on the map">
       <span class="up-date"><b>${r.date.getDate()}</b><small>${wd(r.date)}</small></span>
       <span class="item-icon${loan ? ' hex' : ''}" style="--c:${loan ? LOAN_COLOR : catOf(item).color}">${esc(nodeIcon(kind, item))}</span>
       <span class="up-main">
-        <span class="up-name">${esc(item.name)}${item.autopay ? '<span class="tag">autopay</span>' : ''}</span>
+        <span class="up-name"><span class="up-nm">${esc(item.name)}</span>${item.autopay
+          ? '<span class="up-pay auto" title="Paid automatically">⟳ Autopay</span>'
+          : `<span class="up-pay manual${n >= 0 && n <= 7 ? ' urgent' : ''}" title="Not on autopay. Pay this one yourself">✋ Manual</span>`}</span>
         <span class="up-sub">${sub} · ${esc(freqLabel(item.frequency))}${acct ? ` · <span class="acct">${esc(acct)}</span>` : ''}</span>
       </span>
       <span class="up-amt"><b>${money(r.amount)}</b><small>${relDay(n)}</small></span>
@@ -1778,25 +1884,32 @@ function renderUpcoming() {
   const isNow = ui.upOffset === 0, isPast = ui.upOffset < 0;
   el.innerHTML = `
     <div class="up-head">
-      <button type="button" class="up-toggle" data-up="toggle" aria-expanded="${open}">
-        <span class="up-chev">▾</span><span class="up-title">Upcoming payments</span>
-      </button>
+      <div class="up-titlebar">
+        <span class="up-title"><span aria-hidden="true">📅</span> Upcoming payments</span>
+        <button type="button" class="up-close" data-up="toggle" aria-expanded="true" title="Collapse" aria-label="Collapse upcoming payments">»</button>
+      </div>
       <div class="up-month">
         <button type="button" class="btn ghost sm" data-up="prev" aria-label="Previous month">‹</button>
         <span class="up-mlabel">${esc(monthLabel)}</span>
         <button type="button" class="btn ghost sm" data-up="next" aria-label="Next month">›</button>
         ${isNow ? '' : '<button type="button" class="btn ghost sm" data-up="now">This month</button>'}
       </div>
+      <div class="seg up-filter" role="group" aria-label="Filter by autopay status">
+        <button type="button" data-up="pay" data-pay="all" class="${ui.upPay === 'all' ? 'active' : ''}">All <small>${all.length}</small></button>
+        <button type="button" data-up="pay" data-pay="auto" class="${ui.upPay === 'auto' ? 'active' : ''}" title="${money(sumOf(autoRows))} on autopay">⟳ Autopay <small>${autoRows.length}</small></button>
+        <button type="button" data-up="pay" data-pay="manual" class="${ui.upPay === 'manual' ? 'active' : ''}" title="${money(sumOf(manualRows))} to pay manually">✋ Manual <small>${manualRows.length}</small></button>
+      </div>
       <div class="up-stats">
         <span><b>${rows.length}</b> payment${rows.length === 1 ? '' : 's'}</span>
         <span>Total <b>${money(total)}</b></span>
         ${isNow ? `<span>Still due <b class="txt-warn">${money(leftTotal)}</b> <small>(${left.length})</small></span>` : ''}
+        ${ui.upPay === 'all' && all.length ? `<span class="up-split"><i class="auto"></i>Autopay <b>${money(sumOf(autoRows))}</b> <i class="manual"></i>Manual <b>${money(sumOf(manualRows))}</b></span>` : ''}
       </div>
     </div>
     <div class="up-body"><div class="up-inner">
       ${rows.length
         ? `<div class="up-list">${rows.map(row).join('')}</div>`
-        : `<p class="up-empty">${isPast ? 'No loan or bill payments were due' : 'No loan or bill payments are due'} in ${esc(monthLabel)}.</p>`}
+        : `<p class="up-empty">${isPast ? 'No' : 'No'} ${ui.upPay === 'auto' ? 'autopay ' : ui.upPay === 'manual' ? 'manual ' : ''}loan or bill payments ${isPast ? 'were' : 'are'} due in ${esc(monthLabel)}.</p>`}
       ${unscheduled.length ? `<div class="up-foot">
         <span>⚠ Not scheduled — add a due day or next due date:</span>
         ${unscheduled.map(u => `<button type="button" class="chip" data-up="edit" data-id="${u.item.id}">${esc(nodeIcon(u.kind, u.item))} ${esc(u.item.name)} <small>${esc(freqLabel(u.item.frequency))}</small></button>`).join('')}
@@ -1806,16 +1919,16 @@ function renderUpcoming() {
 function onUpcomingClick(e) {
   const b = e.target.closest('[data-up]'); if (!b) return;
   const act = b.dataset.up;
-  if (act === 'toggle') {
-    try { localStorage.setItem(UP_KEY, upOpen() ? '0' : '1'); } catch {}
-    renderUpcoming();
-  } else if (act === 'prev' || act === 'next' || act === 'now') {
+  if (act === 'toggle') setUpOpen(!upOpen()); else if (act === 'prev' || act === 'next' || act === 'now') {
     ui.upOffset = act === 'now' ? 0 : ui.upOffset + (act === 'next' ? 1 : -1);
     renderUpcoming();
+  } else if (act === 'pay') {
+    ui.upPay = b.dataset.pay; renderUpcoming();
   } else if (act === 'edit') openEditorFor(b.dataset.id);
   else if (act === 'row') {
     const n = findNode(b.dataset.id); if (!n) return;
     const gid = groupIdOf(n.kind, n.item);
+    if (isMobile()) setUpOpen(false);
     $$('#upcoming .up-row').forEach(r => r.classList.toggle('active', r.dataset.id === n.item.id));
     if (ui.expanded.has(gid)) { S.setSelected(n.item.id, true); return; }
     ui.expanded.add(gid); S.setSelected(null); renderSummary();
@@ -1827,15 +1940,17 @@ function onUpcomingClick(e) {
 /* ------------------------------------------------------------------ */
 /* Vault (create / unlock / lock)                                      */
 /* ------------------------------------------------------------------ */
-let vaultMode = 'unlock';
+let vaultMode = 'unlock', vaultMigrating = false;
 function showVault(mode, msg = '') {
   vaultMode = mode;
   document.body.classList.add('locked');
   const create = mode === 'create';
   $('#vaultTitle').textContent = create ? 'Create your encrypted vault' : 'Unlock your vault';
   $('#vaultDesc').innerHTML = create
-    ? 'Choose a passphrase (8+ characters). It encrypts everything you enter with AES-256 before it is saved to this device\'s database. <b>It cannot be recovered</b> — if you forget it, the data is gone.'
-    : (msg ? esc(msg) + '. ' : '') + 'Enter your passphrase to decrypt your data.';
+    ? 'Choose a passphrase (8+ characters). It encrypts everything you enter with AES-256 before it is saved to the database. <b>It cannot be recovered</b> — if you forget it, the data is gone.'
+    : (msg ? esc(msg) + '. ' : '') + (vaultMigrating
+      ? 'Your data is still in this browser. Enter your passphrase once to move it, still encrypted, into the PostgreSQL database.'
+      : 'Enter your passphrase to decrypt your data.');
   $('#vaultConfirmWrap').style.display = create ? '' : 'none';
   $('#vaultConfirm').required = create;
   $('#vaultPass').autocomplete = create ? 'new-password' : 'current-password';
@@ -1882,7 +1997,10 @@ async function onVaultSubmit(e) {
       state = emptyState();
       await Store.replaceAll(state);
     } else {
-      if (!(await Store.unlock(pass))) { err.textContent = 'Wrong passphrase.'; return; }
+      const res = await Store.unlock(pass);
+      if (!res) { err.textContent = 'Wrong passphrase.'; return; }
+      vaultMigrating = false;
+      if (res.migrated !== undefined) toast(`Moved ${res.migrated} encrypted records from this browser into PostgreSQL`);
       const data = await Store.loadAll();
       const base = emptyState();
       state = { ...base, ...data };
@@ -1908,8 +2026,8 @@ async function onVaultSubmit(e) {
 function demoData() {
   const s = emptyState();
   const cat = n => s.categories.find(c => c.name.startsWith(n)).id;
-  const I = (name, type, amount, frequency, institution = '') => { const o = { id: uid(), name, type, amount, frequency, institution }; s.inflows.push(o); return o.id; };
-  const L = (name, type, lender, balance, rate, payment, frequency, dueDay) => { const o = { id: uid(), name, type, lender, balance, rate, payment, frequency, dueDay, term: null }; s.loans.push(o); return o.id; };
+  const I = (name, type, amount, frequency, institution = '', balance = 0) => { const o = { id: uid(), name, type, amount, frequency, institution, balance }; s.inflows.push(o); return o.id; };
+  const L = (name, type, lender, balance, rate, payment, frequency, dueDay, autopay = true) => { const o = { id: uid(), name, type, lender, balance, rate, payment, frequency, dueDay, autopay, term: null }; s.loans.push(o); return o.id; };
   const B = (name, icon, c, amount, frequency, dueDay, autopay = true) => { const o = { id: uid(), name, icon, categoryId: cat(c), amount, frequency, dueDay, autopay }; s.bills.push(o); return o.id; };
   const t = todayDate();
   const ymd = (mo, day) => { const d = atDay(t.getFullYear(), t.getMonth() + mo, day); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
@@ -1917,15 +2035,17 @@ function demoData() {
   const F = (from, to, amount, frequency = 'monthly', note = '') => s.flows.push({ id: uid(), from, to, amount, frequency, note });
 
   const pay = I('Day Job Payroll', 'salary', 3200, 'biweekly', 'Employer direct deposit');
-  const chk = I('Main Checking', 'checking', 0, 'monthly', 'Local Credit Union');
-  const sav = I('High-Yield Savings', 'savings', 45, 'monthly', 'Online bank');
+  const chk = I('Main Checking', 'checking', 0, 'monthly', 'Local Credit Union', 8450);
+  const sav = I('High-Yield Savings', 'savings', 45, 'monthly', 'Online bank', 21800);
+  I('Index Fund Brokerage', 'investment', 85, 'monthly', 'Brokerage', 64300);
+  I('401(k) Retirement', 'pension', 0, 'monthly', 'Employer plan', 118500);
   const fre = I('Freelance Design', 'freelance', 1400, 'monthly');
   const rent = I('Maple St Rental', 'rental', 1950, 'monthly');
 
   const mort = L('Home Mortgage', 'mortgage', 'Northstar Bank', 312000, 6.25, 2150, 'monthly', 1);
   const car = L('Car Loan', 'auto', 'Credit Union', 18400, 5.9, 465, 'monthly', 15);
   const stu = L('Grad School Loan', 'student', 'Federal servicer', 27500, 4.5, 310, 'monthly', 20);
-  const cc = L('Rewards Card', 'credit', 'Card issuer', 3200, 22.9, 250, 'monthly', 25);
+  const cc = L('Rewards Card', 'credit', 'Card issuer', 3200, 22.9, 250, 'monthly', 25, false);
   const rmort = L('Maple St Mortgage', 'mortgage', 'Harbor Bank', 168000, 5.1, 1240, 'monthly', 5);
 
   const elec = B('Electricity', '💡', 'Utilities', 140, 'monthly', 12);
@@ -1962,11 +2082,18 @@ function demoData() {
 async function boot() {
   $('#vaultForm').addEventListener('submit', onVaultSubmit);
   $('#vaultWipe').onclick = async () => {
-    if (!confirm('Erase the encrypted vault and ALL data on this device? This cannot be undone.')) return;
-    await Store.destroy();
-    await Store.init();
-    showVault('create');
-    toast('Vault erased');
+    if (!confirm('Erase the encrypted vault and ALL its data from the PostgreSQL database? This cannot be undone.')) return;
+    try {
+      await Store.destroy();
+      vaultMigrating = false;
+      await Store.init();
+      showVault('create');
+      toast('Vault erased');
+    } catch (e) {
+      $('#vaultError').textContent = e.status === 401 || e.status === 403
+        ? 'The vault can only be erased without its passphrase from the server machine itself.'
+        : 'Could not erase: ' + e.message;
+    }
   };
   if (!Store.supported() || !window.isSecureContext) {
     showVault('unlock');
@@ -1976,11 +2103,13 @@ async function boot() {
   }
   wire();
   try {
-    const { hasVault } = await Store.init();
+    const { hasVault, migrating } = await Store.init();
+    vaultMigrating = migrating;
     showVault(hasVault ? 'unlock' : 'create');
   } catch (e) {
     showVault('unlock');
-    $('#vaultError').textContent = 'Could not open the on-device database: ' + e.message;
+    $('#vaultError').textContent = 'Could not open the database: ' + e.message;
+    $('#vaultSubmit').disabled = true;
   }
 }
 boot();
