@@ -7,6 +7,7 @@
 - **Inflow accounts**: payroll, checking, savings, business, rental, investments and more, each with an amount and frequency.
 - **Loans**: 16 types (mortgage, auto, student, credit card, HELOC, SBA, BNPL…). Each loan stores balance, APR, payment, frequency, due day and term, and shows a payoff estimate.
 - **Bills**: emoji icons and categories.
+- **Task bar** (left edge): **🏦 Loan Manager**, **📈 Stocks** and **💳 Credit Card Manager**. Each opens its own page (`#/loans`, `#/stocks`, `#/cards`); for now they are placeholders. On phones they're at the top of the ☰ menu.
 - **Top bar** (in AUD by default; change it with the currency menu):
   - **Cash in Hand**: the total current balance of your inflow accounts, not counting investment accounts. It shows how much is left after the payments still due this month, and turns red if you're short.
   - **Reserved cash for this month**: every loan and bill payment scheduled this month (mortgage, utilities, insurance…), and how much of that is still due.

@@ -285,7 +285,7 @@ body.connecting .stage > svg .node.inflow { cursor: crosshair; }
   background: radial-gradient(800px 500px at 50% 0%, #1b2563 0%, transparent 70%), rgba(5,8,18,.96); backdrop-filter: blur(10px);
 }
 body.locked .vault { display: flex; }
-body.locked .topbar, body.locked .layout, body.locked .master, body.locked .summary, body.locked .mobile-nav { visibility: hidden; }
+body.locked .topbar, body.locked .taskbar, body.locked .tools, body.locked .layout, body.locked .master, body.locked .summary, body.locked .mobile-nav { visibility: hidden; }
 .vault-card { width: 100%; max-width: 400px; background: var(--card); border: 1px solid var(--line); border-radius: 20px; padding: 28px 24px 20px; display: flex; flex-direction: column; gap: 14px; box-shadow: 0 30px 80px -20px #000; }
 .vault-logo { width: 52px; height: 52px; }
 .vault-card h2 { margin: 0; font-size: 21px; }
@@ -402,6 +402,32 @@ body.page-home .summary { display: flex; }
 
 /* ---------- Master Data page ---------- */
 .master { display: none; flex: 1; min-height: 0; grid-template-columns: 260px minmax(0, 1fr); }
+
+/* ---------- Left task bar + tool pages ---------- */
+.shell { flex: 1; display: flex; min-height: 0; min-width: 0; }
+.shell > main { min-width: 0; }
+.taskbar {
+  width: 88px; flex-shrink: 0; display: flex; flex-direction: column; gap: 6px; padding: 12px 8px;
+  border-right: 1px solid var(--line-soft); background: rgba(7, 11, 22, .55); overflow-y: auto;
+}
+.taskbar a {
+  display: flex; flex-direction: column; align-items: center; gap: 5px; padding: 10px 4px 9px; border-radius: 12px;
+  text-decoration: none; color: var(--muted); text-align: center; transition: background .15s, color .15s; position: relative;
+}
+.taskbar a:hover { background: rgba(142,162,255,.08); color: var(--text); }
+.taskbar a.active { background: rgba(142,162,255,.14); color: var(--text); box-shadow: inset 0 0 0 1px rgba(142,162,255,.35); }
+.taskbar a.active::before { content: ''; position: absolute; left: -8px; top: 12px; bottom: 12px; width: 3px; border-radius: 0 3px 3px 0; background: var(--accent); }
+.tb-ico { font-size: 22px; line-height: 1; }
+.tb-label { font-size: 11px; font-weight: 600; line-height: 1.25; }
+.tools { display: none; flex: 1; min-height: 0; overflow-y: auto; padding: 28px; }
+body.page-tool .tools { display: flex; }
+body.page-tool .layout { display: none; }
+.tool-empty { margin: auto; max-width: 420px; text-align: center; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 40px 28px; border: 1px dashed var(--line); border-radius: 22px; background: rgba(255,255,255,.02); }
+.tool-ico { font-size: 44px; width: 84px; height: 84px; display: grid; place-items: center; border-radius: 24px; background: rgba(142,162,255,.1); box-shadow: inset 0 0 0 1px rgba(142,162,255,.3); }
+.tool-empty h2 { margin: 6px 0 0; font-size: 22px; }
+.tool-empty p { margin: 0; color: var(--muted); line-height: 1.55; }
+.tool-soon { margin-top: 6px; font-size: 11px; font-weight: 700; letter-spacing: .1em; text-transform: uppercase; color: var(--warn); background: rgba(251,191,36,.12); border-radius: 20px; padding: 4px 12px; }
+.menu-tools { display: none; }
 body.page-master .master { display: grid; }
 .md-nav { background: var(--panel); border-right: 1px solid var(--line-soft); padding: 18px 12px; display: flex; flex-direction: column; gap: 3px; overflow-y: auto; backdrop-filter: blur(14px); }
 .md-nav-title { font-size: 11px; text-transform: uppercase; letter-spacing: .1em; color: var(--muted); font-weight: 700; padding: 0 10px 10px; }
@@ -503,6 +529,11 @@ body.page-master .master { display: grid; }
   }
   .actions.open { display: flex; }
   .actions .btn { justify-content: flex-start; padding: 10px 12px; font-size: 14px; }
+  .taskbar { display: none; }
+  .menu-tools { display: flex; flex-direction: column; gap: 4px; padding-bottom: 6px; margin-bottom: 4px; border-bottom: 1px solid var(--line-soft); }
+  .menu-tools a { text-decoration: none; }
+  .menu-tools a.active { background: rgba(142,162,255,.14); color: var(--text); }
+  .tools { padding: 18px 14px calc(84px + var(--safe-b)); }
 
   .layout { grid-template-columns: minmax(0, 1fr); position: relative; }
   .panel { min-width: 0; }

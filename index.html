@@ -59,6 +59,11 @@
     <div class="stats" id="stats"></div>
     <button class="btn ghost sm menu-btn" id="btnMenu" aria-label="Menu">☰</button>
     <div class="actions" id="actions">
+      <div class="menu-tools">
+        <a href="#/loans" data-page="loans" class="btn ghost sm">🏦 Loan Manager</a>
+        <a href="#/stocks" data-page="stocks" class="btn ghost sm">📈 Stocks</a>
+        <a href="#/cards" data-page="cards" class="btn ghost sm">💳 Credit Card Manager</a>
+      </div>
       <select id="currency" class="btn ghost sm" title="Currency">
         <option selected>AUD</option><option>USD</option><option>EUR</option><option>GBP</option>
         <option>INR</option><option>CAD</option><option>JPY</option><option>SGD</option>
@@ -70,6 +75,13 @@
       <button class="btn ghost sm" id="btnLock" title="Lock the vault">🔒 Lock</button>
     </div>
   </header>
+
+  <div class="shell">
+  <nav class="taskbar" id="taskbar" aria-label="Tools">
+    <a href="#/loans" data-page="loans"><span class="tb-ico" aria-hidden="true">🏦</span><span class="tb-label">Loan Manager</span></a>
+    <a href="#/stocks" data-page="stocks"><span class="tb-ico" aria-hidden="true">📈</span><span class="tb-label">Stocks</span></a>
+    <a href="#/cards" data-page="cards"><span class="tb-ico" aria-hidden="true">💳</span><span class="tb-label">Credit Card Manager</span></a>
+  </nav>
 
   <main class="layout">
     <aside class="panel">
@@ -141,6 +153,9 @@
     <nav class="md-nav" id="mdNav" aria-label="Master data sections"></nav>
     <div class="md-body" id="mdBody"></div>
   </main>
+
+  <main class="tools" id="tools" aria-live="polite"></main>
+  </div>
 
   <nav class="mobile-nav" id="mobileNav">
     <a href="#/" data-page="home" class="active"><span>◈</span>Home</a>

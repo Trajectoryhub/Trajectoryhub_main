@@ -771,9 +771,25 @@ function removeIcon(icon) {
 /* ------------------------------------------------------------------ */
 /* Page routing                                                        */
 /* ------------------------------------------------------------------ */
+// task bar tools (placeholders for now)
+const TOOLS = {
+  loans: { title: 'Loan Manager', icon: '🏦', blurb: 'Track every loan in one place: balances, rates, payoff dates and the interest still to pay.' },
+  stocks: { title: 'Stocks', icon: '📈', blurb: 'Follow your share holdings, their value and gains alongside the rest of your money.' },
+  cards: { title: 'Credit Card Manager', icon: '💳', blurb: 'See each card\'s balance, limit, utilisation and due dates at a glance.' },
+};
+function renderTool(page) {
+  const t = TOOLS[page];
+  $('#tools').innerHTML = `<div class="tool-empty">
+    <div class="tool-ico" aria-hidden="true">${t.icon}</div>
+    <h2>${t.title}</h2>
+    <p>${t.blurb}</p>
+    <span class="tool-soon">Coming soon</span>
+  </div>`;
+}
 function route() {
   const m = location.hash.match(/^#\/master(?:\/(\w+))?/);
-  const page = m ? 'master' : /^#\/money/.test(location.hash) ? 'money' : 'home';
+  const tm = location.hash.match(/^#\/(\w+)/);
+  const page = m ? 'master' : tm && TOOLS[tm[1]] ? tm[1] : /^#\/money/.test(location.hash) ? 'money' : 'home';
   if (m && m[1] && MD_SECTIONS[m[1]]) ui.md = m[1];
   if (page !== ui.page || m) { ui.editing = null; ui.flowDraft = null; }
   if (ui.nextEdit) { ui.editing = ui.nextEdit.editing; ui.flowDraft = ui.nextEdit.flowDraft; ui.nextEdit = null; }
@@ -784,6 +800,7 @@ function route() {
   document.body.classList.toggle('page-master', page === 'master');
   document.body.classList.toggle('page-home', page === 'home');
   document.body.classList.toggle('page-money', page === 'money');
+  document.body.classList.toggle('page-tool', !!TOOLS[page]);
   $$('[data-page]').forEach(b => b.classList.toggle('active', b.dataset.page === page));
   $$('#mobileNav button[data-view]').forEach(b => b.classList.toggle('active', page === 'money' && document.body.classList.contains('view-' + b.dataset.view)));
   $('#actions').classList.remove('open');
@@ -794,6 +811,7 @@ function route() {
     if (ff && ui.flowDraft?.to && !ui.editing) { prefillFromTarget(ff); if (!isMobile()) { ff.elements.amount.focus(); ff.elements.amount.select(); } }
   }
   else if (page === 'home') { renderSummary(); requestAnimationFrame(() => S.resize()); }
+  else if (TOOLS[page]) renderTool(page);
   else { renderPanel(); requestAnimationFrame(() => G.resize()); }
 }
 
