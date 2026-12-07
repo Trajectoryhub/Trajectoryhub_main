@@ -1,0 +1,53 @@
+/* Launcher (/) and Stock Analyzer (/stocks) pages */
+:root {
+  --bg: #070b16; --card: #111a33; --line: #22305a; --text: #e8ecff; --muted: #8b96bb; --accent: #8ea2ff;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body {
+  margin: 0; min-height: 100vh; min-height: 100dvh;
+  font-family: 'Sora', system-ui, -apple-system, 'Segoe UI', sans-serif; color: var(--text);
+  background:
+    radial-gradient(1100px 600px at 78% -12%, #1b2563 0%, transparent 60%),
+    radial-gradient(900px 520px at -12% 112%, #0c3d3a 0%, transparent 58%),
+    var(--bg);
+  display: flex; flex-direction: column; align-items: center;
+  padding: clamp(28px, 7vh, 72px) 16px 40px;
+}
+a { color: inherit; }
+.home-head { text-align: center; margin-bottom: clamp(24px, 5vh, 44px); }
+.home-head svg { width: 44px; height: 44px; }
+.home-head h1 { margin: 10px 0 6px; font-size: clamp(24px, 4vw, 32px); letter-spacing: -.02em; }
+.home-head p { margin: 0; color: var(--muted); font-size: 15px; }
+
+.apps { list-style: none; margin: 0; padding: 0; width: 100%; max-width: 880px;
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr)); gap: 24px; }
+.app-card { display: block; text-decoration: none; background: var(--card); border: 1px solid var(--line);
+  border-radius: 18px; overflow: hidden; transition: transform .18s ease, border-color .18s ease, box-shadow .18s ease; }
+.app-card:hover, .app-card:focus-visible { transform: translateY(-3px); border-color: var(--accent); box-shadow: 0 24px 48px -20px #000; outline: none; }
+.app-card img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; object-fit: cover; }
+.app-card figcaption { padding: 16px 18px 18px; }
+.app-card b { display: flex; align-items: center; gap: 8px; font-size: 17px; }
+.app-card b::after { content: '→'; margin-left: auto; color: var(--muted); transition: transform .18s ease, color .18s ease; }
+.app-card:hover b::after { transform: translateX(3px); color: var(--accent); }
+.app-card small { display: block; margin-top: 6px; color: var(--muted); font-size: 13px; line-height: 1.5; }
+.tag { font-size: 10.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; padding: 3px 8px; border-radius: 999px;
+  background: rgba(142,162,255,.16); color: var(--accent); }
+
+/* coming soon */
+.soon { width: 100%; max-width: 560px; text-align: center; background: var(--card); border: 1px solid var(--line); border-radius: 18px; overflow: hidden; }
+.soon img { display: block; width: 100%; height: auto; aspect-ratio: 8 / 5; }
+.soon-body { padding: 24px 22px 28px; }
+.soon h1 { margin: 12px 0 8px; font-size: 26px; letter-spacing: -.02em; }
+.soon p { margin: 0 auto 22px; max-width: 42ch; color: var(--muted); line-height: 1.6; }
+.back { display: inline-flex; align-items: center; gap: 6px; padding: 10px 16px; border-radius: 12px; border: 1px solid var(--line);
+  text-decoration: none; font-size: 14px; transition: border-color .15s ease; }
+.back:hover, .back:focus-visible { border-color: var(--accent); outline: none; }
+@media (prefers-reduced-motion: reduce) { .app-card, .app-card b::after { transition: none; } .app-card:hover { transform: none; } }
+
+/* signed-in user + sign out (top right) */
+.userbar { position: fixed; top: 14px; right: 16px; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--muted); z-index: 2; }
+.userbar .who:not(:empty)::before { content: '👤 '; }
+.userbar button { font: inherit; color: var(--text); background: rgba(17,26,51,.7); border: 1px solid var(--line); border-radius: 10px; padding: 7px 12px; cursor: pointer; }
+.userbar button:hover, .userbar button:focus-visible { border-color: var(--accent); outline: none; }
+@media (max-width: 520px) { .userbar { position: static; align-self: flex-end; margin: -12px 0 12px; } }

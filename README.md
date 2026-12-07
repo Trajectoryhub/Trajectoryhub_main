@@ -2,6 +2,27 @@
 
 **Trajectory Hub** maps where every dollar goes. You add your income accounts, loans and bills, connect them with flows, and see the result as an interactive network graph. It works on desktop and mobile.
 
+## Sign-in
+
+- Every page needs you to sign in first, at `/login`. You sign in with a **username and the 6-digit code from Google Authenticator** (or any authenticator app: Microsoft Authenticator, 1Password, Authy…). There's no password; the code changes every 30 seconds.
+- **First time:** open http://localhost:8642 **on the Mac running the server** (setup is refused from other devices, so nobody else on your network can claim the site). Pick a username, scan the QR code with Google Authenticator, and type the code it shows. There's only one account.
+- A session lasts **12 hours**, then you sign in again. **Sign out** is at the top right of the app list and in Trajectory Hub's ☰ menu. Signing in doesn't unlock the vault: Trajectory Hub still asks for your vault passphrase.
+- Each code works once. After 5 wrong codes, sign-in is paused with a growing delay.
+- **Lost your phone?** Remove the account, then set it up again on this Mac:
+
+```bash
+.venv/bin/python server.py --reset-login
+```
+
+- The QR code is drawn in your browser (the `qrcode-generator` library, loaded from jsDelivr only during setup and checked against a fixed hash). The authenticator key is stored in the `users` table; sessions are in `sessions` (only a hash of each session token is kept).
+
+## Pages
+
+- `/` is the **app launcher**: a card for each app, with a picture and caption.
+  - **Trajectory Hub** opens the app at `/hub` (`hub.html`). Old links such as `/#/cards` are sent on to `/hub#/cards`. The Trajectory Hub logo in its top bar goes back to the launcher.
+  - **Stock Analyzer** opens `/stocks` (`stocks.html`), a coming-soon page for now.
+- The launcher and Stock Analyzer pages share `home.css`; their pictures are in `img/`.
+
 ## Features
 
 - **Inflow accounts**: payroll, checking, savings, business, rental, investments and more, each with an amount and frequency.
@@ -11,7 +32,7 @@
   - Vaults that stored cards as loans of type Credit Card are moved over automatically on the next unlock, keeping the same ids so flows, statements and planned APR changes stay linked. The Credit Card loan type is removed.
 - **Autopay account:** when Autopay is ticked on a loan, credit card or bill, choose the inflow account it comes out of. It shows on the record, in upcoming payments ("from …") and in map tooltips, and **Fund** pre-selects that account. Deleting the account clears the link.
 - **Bills**: emoji icons and categories, plus an optional **Statement match text** (how the bill appears on your bank statement; separate alternatives with commas) used by the Bill Manager.
-- **Task bar** (left edge): **🏦 Loan Manager**, **📈 Stocks**, **💳 Credit Card Manager**, **🧾 Bill Manager**, **🛡️ Insurance Manager** and **🦘 Superannuation Manager** (`#/loans`, `#/stocks`, `#/cards`, `#/bills`, `#/insurance`, `#/super`). On phones they're at the top of the ☰ menu. Stocks is a placeholder for now.
+- **Task bar** (left edge): **🏦 Loan Manager**, **💳 Credit Card Manager**, **🧾 Bill Manager**, **🛡️ Insurance Manager** and **🦘 Superannuation Manager** (`#/loans`, `#/cards`, `#/bills`, `#/insurance`, `#/super`). On phones they're at the top of the ☰ menu.
 - **Loan Manager** projects every loan from Master Data (credit cards excluded) on a **fortnightly** basis.
   - **Calculation:** 26 repayments a year, with interest charged daily: balance × rate ÷ 365 × 14 days. A repayment entered at another frequency is converted to the same yearly total, or optionally to half the monthly amount.
   - **Portfolio:** total owed, repayments per fortnight, weighted rate, interest still to pay, debt-free date and next repayment.
@@ -52,14 +73,13 @@
   - **Paying yearly instead:** what policies paid monthly or quarterly might save, at an instalment loading you set.
   - **Cover check:** which common types of cover you have, and life cover as a multiple of salary income.
   - Renewals within 30 days appear in the notification reminders.
-- **Superannuation Manager** works on inflow accounts of type **Superannuation** (new; existing vaults get it once on unlock) or Pension / Retirement. Their form shows **Super details**: salary, employer rate (12% default), salary sacrifice, after-tax contributions, investment and admin fees, insurance premiums inside super, expected return, birth year and retirement age.
-  - Balance, projected balance at retirement (today's and future dollars), how long it lasts at a retirement income you set, this financial year's concessional contributions and the yearly fees.
-  - A month-by-month projection: salary growth, 15% contributions tax (plus Division 293 above $250,000), percentage and dollar fees, insurance premiums and returns. Chart in today's or future dollars.
-  - **What-ifs:** extra salary sacrifice per fortnight (with the take-home cost and tax saved at your marginal rate), investment return, a change in fees, and retirement age.
-  - Where the retirement balance comes from (contributions, earnings, tax, fees), contributions this financial year against the concessional and non-concessional caps, and an accounts table.
-  - **Assumptions** (caps, salary growth, inflation, return in retirement, retirement income, plan-to age) are editable and saved. Caps default to $30,000 and $120,000; check the current figures with the ATO. All figures are estimates, not financial advice.
+- **Superannuation Manager** follows Australian super rules for **2026–27** (from 1 July 2026). It works on inflow accounts of type **Superannuation** (existing vaults get the type once on unlock) or Pension / Retirement. Their form shows **Super details**: member (whose super it is), MySuper or Choice product, birth year, retirement age, salary, employer rate (12% Super Guarantee by default), pay frequency, salary sacrifice, personal deductible and after-tax contributions, unused concessional cap carried forward, admin and investment fees, insurance premiums, expected return and the APRA performance test result.
+  - **Caps per member**, across all their funds: concessional $32,500 plus carry-forward (total super balance under $500,000), non-concessional $130,000 with the 3- and 2-year bring-forward tiers, Division 293 tax above $250,000, the Low Income Super Tax Offset and the government co-contribution. Super Guarantee is capped at the maximum contribution base, and the per-pay amount shows what Payday Super (paid within 7 days of each payday) should look like.
+  - **Projection** month by month: 15% contributions tax, fees, premiums and returns until retirement, then an account-based pension with tax-free earnings up to the $2.1 million transfer balance cap and the legal minimum drawdowns by age. Retirement income is compared with the **ASFA Retirement Standard** (comfortable or modest, single or couple), or a target you set.
+  - **What-ifs:** extra salary sacrifice (take-home cost and tax saved at your marginal rate, using the 2026–27 tax rates plus Medicare), investment return, fees and retirement age.
+  - Reminders flag a member over a contribution cap and a fund that failed the APRA performance test. All figures are estimates, not financial advice; check current thresholds with the ATO.
 - **Notifications** (🔔 in the top bar). The badge counts new activity plus anything urgent, and turns red when something needs attention.
-  - **Reminders**, worked out live: manual payments due within 3 days or overdue in the last week (skipped when a bank statement shows the bill was paid), autopays in the next 2 days and the account they come from, Cash in Hand short of this month's payments, cards at 50% of their limit or more, insurance renewals within 30 days, super contributions over the concessional cap, and autopays with no account set.
+  - **Reminders**, worked out live: manual payments due within 3 days or overdue in the last week (skipped when a bank statement shows the bill was paid), autopays in the next 2 days and the account they come from, Cash in Hand short of this month's payments, cards at 50% of their limit or more, insurance renewals within 30 days, super contributions over a cap, funds that failed the performance test, and autopays with no account set.
   - **Activity**: a dated log of everything you do, grouped by day with the time: adding, editing and deleting records, statement imports and deletes, rate changes, price updates, demo/restore/reset, backups, currency changes and unlocks. Click an entry to go to it.
   - Closing the panel marks activity as read. **Clear activity log** empties it. The log keeps the latest 300 entries, is encrypted like everything else, and survives Load demo, Restore and Reset.
 - **Top bar** (in AUD by default; change it with the currency menu):
@@ -67,7 +87,13 @@
   - **Reserved cash for this month**: every loan and bill payment scheduled this month (mortgage, utilities, insurance…), and how much of that is still due.
   - **Investments**: the total balance of accounts whose type counts as an investment. Tick **Counts as investment** on an inflow type in Master Data to include it; "Investments / Dividends" and "Pension / Retirement" count by default.
   - Inflow accounts have a **Current balance** field for these totals.
-  - Below 1500px wide, Load demo, Backup, Restore, Reset and Lock move into the ☰ menu.
+  - **🔒** next to the bell locks the vault.
+  - Below 1500px wide, Load demo, Backup, Restore, Reset and ⚙ Settings move into the ☰ menu.
+- **⚙ Settings** (`#/settings`, in the ☰ menu): **email alerts**.
+  - Turn alerts on, add up to 5 recipients, and optionally leave dollar amounts out of emails.
+  - **Rules** pair a condition with how often to send. Conditions: payments coming up within N days (all, or only ones you pay yourself), manual payments overdue, insurance renewals within N days, Cash in Hand short, card utilisation at or above a percentage, items not covered by flows, bill price changes seen in bank statements, super contribution caps, and a summary (balances, the next 7 days' payments and anything needing attention).
+  - How often: **when it happens** (once per item or situation), **daily**, **weekly** on a chosen day, or **monthly** on a chosen date, each at a time you pick. Nothing is sent on days with nothing to report. 👁 previews the email it would send today.
+  - **How sending works:** the server can't read your encrypted data, so while the vault is unlocked the browser works out the emails for the next 35 days and queues them on the server, which sends them on time even when the app is closed. Open Trajectory Hub at least once a month to keep them coming. **Queued emails are stored in the database as plain text** (table `mail_queue`, kept 120 days); everything else stays encrypted. Failed sends retry twice, 10 minutes apart. The page shows the queue and a sent log, and has a **Send a test email** button.
 - **Home page** (◈ Home): the money map grouped by type and category.
   - There's one node per inflow account type, loan type and bill category, and flows between groups are combined into one link.
   - Click a group to expand it into its individual accounts, loans or bills inside a dashed outline. Click the outline (or **Collapse** on a record's card) to fold it back.
@@ -98,9 +124,11 @@
 ## Storage and encryption
 
 - Data is stored in **PostgreSQL**. `server.py` serves the site and a small JSON API. The browser can't talk to PostgreSQL directly.
-- There are two tables:
+- The main tables:
   - `vault`: one row holding the salt, the iteration count, an encrypted check value and a SHA-256 hash of the API token.
   - `documents`: one row per record, keyed by `(collection, id)`, holding only `iv` and `ct` (ciphertext). Collections are `inflows`, `loans`, `cards`, `bills`, `flows`, `categories`, `inflowTypes`, `loanTypes`, `frequencies`, `statements` (uploaded card statements), `bankStatements` (uploaded bank account statements), `activity` (the notification log) and `meta` (settings).
+  - `mail_queue`: email alerts waiting to be sent, and the sent log. Only used if you turn on email alerts; unlike the other tables, these are plain text.
+  - `users` and `sessions`: the sign-in account and signed-in sessions (see Sign-in).
 - **Encryption happens in the browser.** Every document is encrypted with **AES-256-GCM** before it is sent, so neither the server nor PostgreSQL ever sees your data, passphrase or key.
   - The collection name and id are bound to each record as authenticated data, so records can't be swapped around without detection.
 - **Key and token.** One **PBKDF2-SHA256 (310,000 iterations)** run over your passphrase and a random salt gives 64 bytes. The first 32 are the encryption key, kept only in memory. The other 32 are the API token.
@@ -108,7 +136,7 @@
   - After 5 wrong passphrases from one address, that address is locked out for a growing delay.
 - **Erase vault** without the passphrase works only from the server machine itself.
 - **Moving from the old browser storage:** if this browser still holds a vault from the IndexedDB version and the database is empty, the first unlock copies its records into PostgreSQL. They move as ciphertext, with nothing decrypted. Once the server returns every record, the browser copy is deleted.
-- The vault **auto-locks after 15 minutes** of inactivity. **🔒 Lock** locks it at any time.
+- The vault **auto-locks after 15 minutes** of inactivity. **🔒** (next to the bell) locks it at any time.
 - **Backup** downloads an encrypted file. **Restore** imports one; a backup made with a different passphrase asks for that passphrase.
 - **There is no recovery.** If you forget the passphrase, the data cannot be decrypted.
 
@@ -128,7 +156,7 @@ python3 -m venv .venv
 .venv/bin/python server.py
 ```
 
-Then open http://localhost:8642. On first run the server creates the `trajectoryhub` database and its tables. It logs in as `postgres@localhost:5432` by default; set `DATABASE_URL` to use another server or user.
+Then open http://localhost:8642, set up sign-in the first time (see Sign-in), and pick **Trajectory Hub** (or go straight to http://localhost:8642/hub). On first run the server creates the `trajectoryhub` database and its tables. It logs in as `postgres@localhost:5432` by default; set `DATABASE_URL` to use another server or user.
 
 The password is never stored in the project. Put it in `~/.pgpass`, which PostgreSQL clients read on their own. This prompts for it without echoing it:
 
@@ -137,6 +165,24 @@ read -rs "PGPW?PostgreSQL password for postgres: " && echo && printf 'localhost:
 ```
 
 If the password contains `:` or `\`, put a `\` before each one in the file.
+
+### Email alerts (optional)
+
+The server sends email through your mail provider's SMTP server. Create `~/.trajectoryhub/smtp.json` on the machine running `server.py` (set `TRAJECTORYHUB_SMTP` to use another path):
+
+```json
+{ "host": "smtp.gmail.com", "port": 587, "security": "starttls",
+  "username": "you@gmail.com", "password": "your-app-password",
+  "from": "you@gmail.com", "fromName": "Trajectory Hub" }
+```
+
+`security` is `starttls` (port 587), `ssl` (port 465) or `none`. For Gmail, use an [app password](https://myaccount.google.com/apppasswords), not your normal one. Only the owner may read the file, or the server refuses it:
+
+```bash
+chmod 600 ~/.trajectoryhub/smtp.json
+```
+
+The password is never sent to the browser. No restart is needed; then turn alerts on in ⚙ Settings.
 
 D3 and the fonts load from public CDNs.
 

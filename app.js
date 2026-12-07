@@ -116,6 +116,7 @@ const Store = (() => {
       r = await fetch('api/' + path, { method, headers, cache: 'no-store', body: body === undefined ? undefined : JSON.stringify(body) });
     } catch { throw Object.assign(new Error('Cannot reach the Trajectory Hub server'), { status: 0 }); }
     const out = await r.json().catch(() => ({}));
+    if (r.status === 401 && out.signedOut) { location.replace('/login?next=' + encodeURIComponent(location.pathname) + location.hash); throw new Error(out.error); }
     if (!r.ok) throw Object.assign(new Error(out.error || `Server error ${r.status}`), { status: r.status });
     return out;
   }
@@ -261,6 +262,8 @@ const Store = (() => {
       const { k } = await derive(pass, unb64(file.salt), file.iter);
       try { return await open_(k, file, 'backup'); } catch { throw new Error('Wrong passphrase for this backup'); }
     },
+    // email alerts: GET status, POST test / queue
+    mail(method, path = '', body) { return api(method, 'mail' + (path ? '/' + path : ''), body); },
     async destroy() {
       await api('DELETE', 'vault');
       key = token = meta = preload = null;
@@ -419,12 +422,18 @@ const Tabs = {
       ${field('Current balance', num('balance', e.balance))}
       <p class="form-note">What the account holds today. Adds to <b>Cash in Hand</b>, or to <b>Investments</b> if its type counts as an investment.</p>
       <div class="form-sub" data-super-only${isSuperType(typeRec('inflow', e.type || state.inflowTypes[0]?.id)) ? '' : ' hidden'}>
-        <div class="form-sub-h">🦘 Super details <small>for the Superannuation Manager</small></div>
-        <div class="row">${field('Salary (yearly, before tax)', num('superSalary', e.superSalary))}${field('Employer rate %', `<input name="sgRate" type="number" inputmode="decimal" step="0.5" min="0" max="30" placeholder="12" value="${e.sgRate ?? ''}">`)}</div>
-        <div class="row">${field('Salary sacrifice ($/yr)', num('sacrifice', e.sacrifice))}${field('After-tax contributions ($/yr)', num('personal', e.personal))}</div>
-        <div class="row">${field('Investment fee % a year', `<input name="feePct" type="number" inputmode="decimal" step="0.01" min="0" max="5" placeholder="e.g. 0.70" value="${e.feePct ?? ''}">`)}${field('Admin fee ($/yr)', num('feeAdmin', e.feeAdmin))}</div>
-        <div class="row">${field('Insurance premiums in super ($/yr)', num('insPremium', e.insPremium))}${field('Expected return % a year', `<input name="returnPct" type="number" inputmode="decimal" step="0.1" min="0" max="15" placeholder="7" value="${e.returnPct ?? ''}">`)}</div>
-        <div class="row">${field('Birth year', `<input name="birthYear" type="number" inputmode="numeric" min="1920" max="2020" placeholder="e.g. 1988" value="${e.birthYear ?? ''}">`)}${field('Retirement age', `<input name="retireAge" type="number" inputmode="numeric" min="50" max="80" placeholder="67" value="${e.retireAge ?? ''}">`)}</div>
+        <div class="form-sub-h">🦘 Super details <small>from your fund statement and PDS</small></div>
+        <div class="row">${field('Member', `<input name="member" maxlength="40" placeholder="e.g. Alex · caps are per person" value="${esc(e.member)}">`)}${field('Product', `<select name="product">${opt('', 'Not set', e.product || '')}${Object.entries(SUPER_PRODUCTS).map(([k, v]) => opt(k, v, e.product || '')).join('')}</select>`)}</div>
+        <div class="row">${field('Birth year', `<input name="birthYear" type="number" inputmode="numeric" min="1920" max="2020" placeholder="e.g. 1988" value="${e.birthYear ?? ''}">`)}${field('Retirement age', `<input name="retireAge" type="number" inputmode="numeric" min="55" max="80" placeholder="67" value="${e.retireAge ?? ''}">`)}</div>
+        <div class="row">${field('Salary (yearly, before tax)', num('superSalary', e.superSalary))}${field('Employer SG rate %', `<input name="sgRate" type="number" inputmode="decimal" step="0.5" min="12" max="30" placeholder="12" value="${e.sgRate ?? ''}">`)}</div>
+        ${field('Paid', `<select name="payFreq">${Object.entries(PAY_PERIODS).map(([k, v]) => opt(k, cap1(k), e.payFreq || 'fortnightly')).join('')}</select>`)}
+        <div class="row">${field('Salary sacrifice ($/yr)', num('sacrifice', e.sacrifice))}${field('Personal deductible ($/yr)', num('personalDed', e.personalDed))}</div>
+        <div class="row">${field('After-tax contributions ($/yr)', num('personal', e.personal))}${field('Unused concessional cap ($)', num('carryForward', e.carryForward))}</div>
+        <p class="form-note">Salary sacrifice and personal deductible contributions count towards the concessional cap; after-tax ones towards the non-concessional cap. Unused cap from the last five years is shown in myGov.</p>
+        <div class="row">${field('Admin fee ($/yr)', num('feeAdmin', e.feeAdmin))}${field('Admin fee % of balance', `<input name="adminPct" type="number" inputmode="decimal" step="0.01" min="0" max="3" placeholder="e.g. 0.10" value="${e.adminPct ?? ''}">`)}</div>
+        <div class="row">${field('Investment fees &amp; costs %', `<input name="investPct" type="number" inputmode="decimal" step="0.01" min="0" max="3" placeholder="e.g. 0.55" value="${e.investPct ?? e.feePct ?? ''}">`)}${field('Net return % a year', `<input name="returnPct" type="number" inputmode="decimal" step="0.1" min="0" max="15" placeholder="7" value="${e.returnPct ?? ''}">`)}</div>
+        <p class="form-note">Net return is what your fund reports for your option: after investment fees, costs and tax. Admin fees are taken off separately.</p>
+        <div class="row">${field('Insurance premiums ($/yr)', num('insPremium', e.insPremium))}${field('APRA performance test', `<select name="perfTest">${[['', 'Not recorded'], ['pass', 'Passed'], ['fail', 'Failed']].map(([k, v]) => opt(k, v, e.perfTest || '')).join('')}</select>`)}</div>
       </div>
       ${formButtons(e, 'inflow')}
     </form>`;
@@ -2751,10 +2760,11 @@ function reminders() {
     const r = insRenewal(b), n = r ? dayDiff(t, r) : null;
     if (n != null && n >= 0 && n <= 30) out.push({ level: n <= 7 ? 'warn' : 'info', icon: '🛡️', date: r, text: `<b>${esc(b.name)}</b> renews ${relDay(n).toLowerCase()}. Compare quotes before it does.`, link: '#/insurance' });
   }
-  for (const s of superAccts()) {
-    const c = superThisFY(s), cap = superCfg().ccap;
-    if (c.conc > cap) out.push({ level: 'warn', icon: '🦘', date: t, text: `<b>${esc(s.name)}</b>: concessional contributions of ${money(c.conc, true)} are over the ${money(cap, true)} cap this financial year.`, link: '#/super' });
+  for (const m of superMembers(superAccts())) {
+    if (m.conc > m.ccAvail) out.push({ level: 'warn', icon: '🦘', date: t, text: `<b>${esc(m.name)}</b>: concessional contributions of ${money(m.conc, true)} are over the ${money(m.ccAvail, true)} available this financial year.`, link: '#/super' });
+    if (m.nonc > m.ncAvail) out.push({ level: 'warn', icon: '🦘', date: t, text: `<b>${esc(m.name)}</b>: after-tax super contributions of ${money(m.nonc, true)} are over the cap.`, link: '#/super' });
   }
+  for (const s of superAccts()) if (s.perfTest === 'fail') out.push({ level: 'warn', icon: '🦘', date: t, text: `<b>${esc(s.name)}</b> failed APRA's performance test. Compare funds on YourSuper.`, link: '#/super' });
   for (const x of [...state.loans, ...state.cards, ...state.bills]) if (x.autopay && !x.autopayFrom) {
     out.push({ level: 'info', icon: '🏦', date: t, text: `<b>${esc(x.name)}</b> is on autopay but the account it comes out of isn't set.`, link: '#/master/' + (state.bills.includes(x) ? 'bills' : state.cards.includes(x) ? 'cards' : 'loans') });
   }
@@ -2763,6 +2773,7 @@ function reminders() {
 const notifSeen = () => state?.settings?.notifSeen || '';
 function renderBell() {
   const b = $('#btnBell'); if (!b) return;
+  $('#btnLock').hidden = !state;
   if (!state) { b.hidden = true; return; }
   b.hidden = false;
   const unread = (state.activity || []).filter(a => a.at > notifSeen()).length;
@@ -3057,193 +3068,310 @@ function wireInsuranceManager() {
 }
 
 /* ------------------------------------------------------------------ */
-/* Superannuation Manager                                              */
+/* Superannuation Manager (Australian rules, 2026–27)                  */
 /* ------------------------------------------------------------------ */
+// legislated settings for the 2026–27 financial year (ATO key super rates and thresholds)
+const SUPER_RULES = {
+  fy: '2026–27', sg: 12, mcb: 270830, ccap: 32500, nccap: 130000, tbc: 2100000, bf3: 1840000, bf2: 1970000,
+  cfTsb: 500000, div293: 250000, div296: 3000000, div296b: 10000000, listoInc: 37000, listoMax: 500,
+  coLow: 49293, coHigh: 64293, coMax: 500, preservation: 60, unrestricted: 65, pensionAge: 67, downsizerAge: 55, downsizer: 300000,
+  insMinBal: 6000, insMinAge: 25,
+};
+// ASFA Retirement Standard, homeowners aged 65–84, June quarter 2026 (lump sums at 67 assume a part Age Pension)
+const ASFA = {
+  date: 'June quarter 2026',
+  comfortable: { single: 56166, couple: 78998, lump: { single: 630000, couple: 730000 } },
+  modest: { single: 36548, couple: 52690, lump: { single: 110000, couple: 120000 } },
+};
+// minimum yearly drawdown from an account-based pension, by age
+const MIN_DRAW = [[65, 0.04], [75, 0.05], [80, 0.06], [85, 0.07], [90, 0.09], [95, 0.11], [Infinity, 0.14]];
+const minDraw = age => MIN_DRAW.find(([to]) => age < to)[1];
+const SUPER_PRODUCTS = { mysuper: 'MySuper', choice: 'Choice', smsf: 'SMSF' };
+const PAY_PERIODS = { weekly: ['week', 52], fortnightly: ['fortnight', 26], monthly: ['month', 12] };
+
 const isSuperType = t => !!t && (t.id === 'super' || t.id === 'pension' || /super|pension|retire|401|kiwisaver/i.test(t.name || ''));
 const superAccts = () => state.inflows.filter(i => isSuperType(typeRec('inflow', i.type)));
-// assumptions, editable on the page and saved with your settings
-const SUPER_DEFAULTS = { ccap: 30000, nccap: 120000, wage: 3, infl: 2.5, retReturn: 6, target: 52000, endAge: 92 };
+const SUPER_DEFAULTS = { wage: 3, infl: 2.5, retReturn: 6.5, std: 'comfortable', household: 'auto', target: 0, endAge: 92 };
 const superCfg = () => ({ ...SUPER_DEFAULTS, ...(state.settings.superCfg || {}) });
 const smUi = () => (ui.sm ||= { sel: 'all', extraFn: 0, ret: null, fee: 0, age: null, real: true });
-// Australian resident income tax for the financial year (estimate; excludes offsets), plus 2% Medicare levy
+// Australian resident tax rates for 2026–27 (excluding offsets), plus the 2% Medicare levy
 const TAX_BANDS = [[18200, 0], [45000, 0.15], [135000, 0.30], [190000, 0.37], [Infinity, 0.45]];
 const marginalRate = inc => { for (const [top, r] of TAX_BANDS) if (inc <= top) return r + (r ? 0.02 : 0); return 0.47; };
-// July–June financial year that contains a date
 const fyOf = (d = todayDate()) => { const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return { start: new Date(y, 6, 1), end: new Date(y + 1, 5, 30), label: `${y}–${String(y + 1).slice(2)}` }; };
-const smMissing = a => [!(+a.birthYear > 1900) && 'birth year', !(+a.superSalary >= 0 && a.superSalary !== '' && a.superSalary != null) && 'salary'].filter(Boolean);
-function superAge(a, d = todayDate()) { return +a.birthYear > 1900 ? d.getFullYear() - a.birthYear + (d.getMonth() / 12) : null; }
-// month-by-month projection of one account until retirement
-function superProject(a, o = {}) {
-  const C = superCfg(), age0 = superAge(a) ?? 40, retire = o.age ?? (+a.retireAge || 67);
-  const months = Math.max(0, Math.round((retire - age0) * 12));
-  const ret = (o.ret ?? (+a.returnPct || 7)) / 100, fee = Math.max(0, (+a.feePct || 0) + (o.fee || 0)) / 100;
-  const mGrow = Math.pow(1 + ret, 1 / 12) - 1, mFee = fee / 12, mInfl = Math.pow(1 + C.infl / 100, 1 / 12);
-  const sg = (a.sgRate === '' || a.sgRate == null ? 12 : +a.sgRate) / 100;
-  let bal = +a.balance || 0, salary = +a.superSalary || 0;
-  const tot = { start: bal, employer: 0, sacrifice: 0, personal: 0, tax: 0, fees: 0, ins: 0, earnings: 0 }, rows = [{ m: 0, age: age0, bal, real: bal }];
-  for (let m = 1; m <= months; m++) {
-    if (m % 12 === 1 && m > 1) salary *= 1 + C.wage / 100;
-    const emp = salary / 12 * sg, sac = (+a.sacrifice || 0) / 12 + (o.extraFn || 0) * 26 / 12, per = (+a.personal || 0) / 12;
-    const conc = emp + sac, div293 = salary + (emp + sac) * 12 > 250000 ? 0.15 : 0;
-    const tax = conc * (0.15 + div293), earn = bal * mGrow, fees = bal * mFee + (+a.feeAdmin || 0) / 12, ins = (+a.insPremium || 0) / 12;
-    bal = Math.max(0, bal + conc - tax + per + earn - fees - ins);
-    tot.employer += emp; tot.sacrifice += sac; tot.personal += per; tot.tax += tax; tot.fees += fees; tot.ins += ins; tot.earnings += earn;
-    if (m % 12 === 0 || m === months) rows.push({ m, age: age0 + m / 12, bal, real: bal / Math.pow(mInfl, m) });
+
+// per-account settings, with older field names still understood
+const sgRateOf = a => (a.sgRate === '' || a.sgRate == null ? SUPER_RULES.sg : +a.sgRate) / 100;
+const adminPctOf = a => +(a.adminPct ?? 0) || 0;
+const investPctOf = a => +(a.investPct ?? a.feePct ?? 0) || 0;
+const netReturnOf = a => (a.returnPct === '' || a.returnPct == null ? 7 : +a.returnPct);
+const memberOf = a => String(a.member || '').trim() || a.name;
+const superAge = (a, d = todayDate()) => (+a.birthYear > 1900 ? d.getFullYear() - a.birthYear + d.getMonth() / 12 : null);
+const smMissing = a => [!(+a.birthYear > 1900) && 'birth year', !(+a.superSalary > 0) && +a.balance < 1 && 'salary or balance'].filter(Boolean);
+// what an account receives in a full financial year
+function acctYear(a, extraFn = 0) {
+  const R = SUPER_RULES, base = Math.min(+a.superSalary || 0, R.mcb), emp = base * sgRateOf(a);
+  const sac = (+a.sacrifice || 0) + extraFn * 26, ded = +a.personalDed || 0;
+  return { emp, sac, ded, conc: emp + sac + ded, nonc: +a.personal || 0 };
+}
+// group accounts by member: caps, offsets and the total super balance are per person, not per account
+function superMembers(accts, extra = {}) {
+  const R = SUPER_RULES, map = new Map();
+  for (const a of accts) {
+    const k = memberOf(a);
+    if (!map.has(k)) map.set(k, { name: k, accts: [] });
+    map.get(k).accts.push(a);
   }
-  return { bal, real: bal / Math.pow(mInfl, months), months, retire, age0, rows, tot };
+  return [...map.values()].map(m => {
+    const main = [...m.accts].sort((p, q) => (+q.superSalary || 0) - (+p.superSalary || 0))[0];
+    const ys = m.accts.map(a => acctYear(a, a === main ? extra[m.name] || 0 : 0));
+    const sum = k => ys.reduce((s, y) => s + y[k], 0);
+    const tsb = m.accts.reduce((s, a) => s + (+a.balance || 0), 0);
+    const income = m.accts.reduce((s, a) => s + (+a.superSalary || 0), 0);
+    const ageA = m.accts.find(a => +a.birthYear > 1900), age = ageA ? superAge(ageA) : null;
+    const carry = tsb < R.cfTsb ? Math.max(0, ...m.accts.map(a => +a.carryForward || 0)) : 0;
+    const conc = sum('conc'), nonc = sum('nonc');
+    const ncCap = tsb >= R.tbc || (age != null && age >= 75) ? 0 : R.nccap;
+    const bring = !ncCap ? 0 : tsb < R.bf3 ? 3 : tsb < R.bf2 ? 2 : 1;
+    const listo = income > 0 && income <= R.listoInc ? Math.min(R.listoMax, conc * 0.15) : 0;
+    const co = nonc > 0 && income < R.coHigh && (age == null || age < 71) && tsb < R.tbc
+      ? Math.max(0, Math.min(nonc * 0.5, R.coMax - Math.max(0, income - R.coLow) * R.coMax / (R.coHigh - R.coLow))) : 0;
+    const d293 = income + conc > R.div293 ? 0.15 * Math.min(conc, income + conc - R.div293) : 0;
+    return { ...m, main, emp: sum('emp'), sac: sum('sac'), ded: sum('ded'), conc, nonc, tsb, income, age, carry,
+      ccAvail: R.ccap + carry, ncCap, bring, ncAvail: ncCap * bring, listo, co, d293,
+      retireAge: +(m.accts.find(a => +a.retireAge)?.retireAge) || R.pensionAge, payFreq: main.payFreq || 'fortnightly' };
+  });
 }
-// how long a balance lasts in retirement, drawing the target income (today's dollars, rising with inflation)
-function superLasts(bal, retireAge, yearsAhead) {
-  const C = superCfg();
-  let draw = C.target * Math.pow(1 + C.infl / 100, yearsAhead), age = retireAge;
-  if (!(bal > 0)) return { age: retireAge, never: false };
-  for (; age < 110; age++) {
-    bal = bal * (1 + C.retReturn / 100) - draw;
-    if (bal <= 0) return { age: age + 1, never: false };
-    draw *= 1 + C.infl / 100;
+// month by month: accumulation until each member retires, then an account-based pension paying the household's income target
+function superSim(accts, o = {}) {
+  const R = SUPER_RULES, C = superCfg();
+  const mems = superMembers(accts);
+  const A = accts.map(a => {
+    const m = mems.find(x => x.accts.includes(a));
+    return { a, m, bal: +a.balance || 0, age0: superAge(a) ?? m.age ?? 40, retire: o.age ?? (+a.retireAge || m.retireAge),
+      salary: +a.superSalary || 0, extra: a === m.main ? o.extraFn || 0 : 0,
+      grow: Math.pow(1 + (o.ret ?? netReturnOf(a)) / 100, 1 / 12) - 1, adminPct: Math.max(0, adminPctOf(a) + (o.fee || 0)) / 100,
+      atRet: null, atRetReal: null };
+  });
+  const primary = A[0], couple = C.household === 'couple' || (C.household === 'auto' && mems.length > 1);
+  const target = C.target > 0 ? C.target : ASFA[C.std][couple ? 'couple' : 'single'];
+  const N = Math.max(12, Math.round((Math.max(100, C.endAge + 5) - primary.age0) * 12));
+  const mInfl = Math.pow(1 + C.infl / 100, 1 / 12), pGrow = Math.pow(1 + C.retReturn / 100, 1 / 12) - 1;
+  const tot = { start: A.reduce((s, x) => s + x.bal, 0), employer: 0, sacrifice: 0, deductible: 0, personal: 0, gov: 0, tax: 0, div296: 0, fees: 0, ins: 0, earnings: 0, drawn: 0, retEarn: 0, retFees: 0 };
+  const rows = [{ m: 0, age: primary.age0, bal: tot.start, real: tot.start, by: Object.fromEntries(A.map(x => [x.a.id, x.bal])) }];
+  let lasts = null, drawing = false;
+  for (let m = 1; m <= N; m++) {
+    const defl = Math.pow(mInfl, m);
+    // Division 296 looks at each member's total balance
+    const memBal = new Map(); for (const x of A) memBal.set(x.m.name, (memBal.get(x.m.name) || 0) + x.bal);
+    for (const x of A) {
+      const age = x.age0 + m / 12;
+      if (age < x.retire) {
+        if (m % 12 === 1 && m > 1) x.salary *= 1 + C.wage / 100;
+        const emp = Math.min(x.salary, R.mcb * Math.pow(1 + C.wage / 100, m / 12)) * sgRateOf(x.a) / 12;
+        const sac = ((+x.a.sacrifice || 0) + x.extra * 26) / 12, ded = (+x.a.personalDed || 0) / 12, nonc = age < 75 ? (+x.a.personal || 0) / 12 : 0;
+        const conc = emp + sac + ded, inc = x.salary;
+        const d293 = inc + conc * 12 > R.div293 ? 0.15 * Math.min(conc * 12, inc + conc * 12 - R.div293) / 12 : 0;
+        const listo = inc > 0 && inc <= R.listoInc ? Math.min(R.listoMax, conc * 12 * 0.15) / 12 : 0;
+        const co = nonc > 0 && inc < R.coHigh && age < 71 ? Math.max(0, Math.min(nonc * 12 * 0.5, R.coMax - Math.max(0, inc - R.coLow) * R.coMax / (R.coHigh - R.coLow))) / 12 : 0;
+        const earn = x.bal * x.grow, tb = memBal.get(x.m.name);
+        const d296 = tb > R.div296 && earn > 0 ? earn * (0.15 * (tb - R.div296) + (tb > R.div296b ? 0.10 * (tb - R.div296b) : 0)) / tb : 0;
+        const fees = x.bal * x.adminPct / 12 + (+x.a.feeAdmin || 0) / 12, ins = (+x.a.insPremium || 0) / 12;
+        const tax = conc * 0.15 + d293;
+        x.bal = Math.max(0, x.bal + conc - tax + nonc + listo + co + earn - d296 - fees - ins);
+        Object.assign(tot, { employer: tot.employer + emp, sacrifice: tot.sacrifice + sac, deductible: tot.deductible + ded, personal: tot.personal + nonc,
+          gov: tot.gov + listo + co, tax: tot.tax + tax, div296: tot.div296 + d296, fees: tot.fees + fees, ins: tot.ins + ins, earnings: tot.earnings + earn });
+      } else {
+        if (x.atRet == null) { x.atRet = x.bal; x.atRetReal = x.bal / defl; x.retAt = age; }
+        // retirement phase: earnings are tax-free up to the transfer balance cap; any excess stays in accumulation, taxed at 15%
+        const free = x.bal > R.tbc ? R.tbc / x.bal : 1, earn = x.bal * pGrow * (free + (1 - free) * 0.85);
+        const fees = x.bal * x.adminPct / 12 + (+x.a.feeAdmin || 0) / 12;
+        x.bal = Math.max(0, x.bal + earn - fees);
+        tot.retEarn += earn; tot.retFees += fees;
+      }
+    }
+    // the household starts drawing its income once the primary member has retired
+    const retired = A.filter(x => x.atRet != null);
+    if (primary.atRet != null && retired.length) {
+      drawing = true;
+      const pool = retired.reduce((s, x) => s + x.bal, 0), want = target * defl / 12;
+      for (const x of retired) {
+        const age = x.age0 + m / 12, share = pool > 0 ? want * x.bal / pool : 0;
+        const d = Math.min(x.bal, Math.max(share, x.bal * minDraw(age) / 12));
+        x.bal -= d; tot.drawn += d;
+      }
+      if (lasts == null && A.every(x => x.atRet != null) && A.reduce((s, x) => s + x.bal, 0) < 1) lasts = primary.age0 + m / 12;
+    }
+    if (m % 12 === 0 || m === N) {
+      const bal = A.reduce((s, x) => s + x.bal, 0);
+      rows.push({ m, age: primary.age0 + m / 12, bal, real: bal / defl, by: Object.fromEntries(A.map(x => [x.a.id, x.bal])), drawing });
+    }
   }
-  return { age: 110, never: true };
+  const atRet = A.reduce((s, x) => s + (x.atRet ?? x.bal), 0), atRetReal = A.reduce((s, x) => s + (x.atRetReal ?? 0), 0);
+  return { A, rows, tot, atRet, atRetReal, lasts, target, couple, primary, retireAge: primary.retire, years: Math.max(0, primary.retire - primary.age0) };
 }
-// concessional contributions in this financial year (employer + salary sacrifice) and after-tax ones
-function superThisFY(a, extraFn = 0) {
-  const sg = (a.sgRate === '' || a.sgRate == null ? 12 : +a.sgRate) / 100;
-  return { conc: (+a.superSalary || 0) * sg + (+a.sacrifice || 0) + extraFn * 26, nonc: +a.personal || 0 };
-}
-function drawSuperProjection(el, series, real) {
-  const f = chartFrame(el, 260);
+// concessional contributions this financial year (used by reminders)
+const superThisFY = a => acctYear(a);
+function drawSuperProjection(el, series, real, marks) {
+  const f = chartFrame(el, 280);
   const all = series.flatMap(s => s.rows);
   const x = d3.scaleLinear().domain(d3.extent(all, d => d.age)).range([f.m.l, f.W - f.m.r]);
   const y = d3.scaleLinear().domain([0, d3.max(all, d => (real ? d.real : d.bal)) || 1]).nice().range([f.H - f.m.b, f.m.t]);
-  chartAxes(f, x, y, null, v => `age ${Math.round(v)}`);
+  chartAxes(f, x, y, null, v => `${Math.round(v)}`);
+  marks.filter(mk => mk.age > x.domain()[0] && mk.age < x.domain()[1]).forEach((mk, i) => {
+    f.svg.append('line').attr('class', 'sm-mark').attr('x1', x(mk.age)).attr('x2', x(mk.age)).attr('y1', f.m.t).attr('y2', f.H - f.m.b);
+    f.svg.append('text').attr('class', 'sm-mark-t').attr('x', x(mk.age) + 4).attr('y', f.m.t + 10 + i * 13).text(mk.label);
+  });
   const line = d3.line().x(d => x(d.age)).y(d => y(real ? d.real : d.bal)).curve(d3.curveMonotoneX);
-  for (const s of series) {
-    f.svg.append('path').datum(s.rows).attr('class', 'sm-line' + (s.base ? ' base' : '')).attr('stroke', s.color).attr('d', line);
-    const last = s.rows[s.rows.length - 1];
-    if (!s.base) f.svg.append('circle').attr('cx', x(last.age)).attr('cy', y(real ? last.real : last.bal)).attr('r', 4).attr('fill', s.color);
-  }
-  const main = series.find(s => !s.base) || series[0];
-  chartHover(el, f, d => x(d.age), main.rows, d => `<div class="lm-tip-h">Age ${Math.floor(d.age)}</div>`
-    + series.map(s => { const r = s.rows.reduce((p, q) => (Math.abs(q.age - d.age) < Math.abs(p.age - d.age) ? q : p)); return tipRow(s.color, esc(s.name), money(real ? r.real : r.bal)); }).join('')
+  for (const s of series) f.svg.append('path').datum(s.rows).attr('class', 'sm-line' + (s.base ? ' base' : '') + (s.thin ? ' thin' : '')).attr('stroke', s.color).attr('d', line);
+  const main = series.find(s => s.main) || series[series.length - 1];
+  chartHover(el, f, d => x(d.age), main.rows, d => `<div class="lm-tip-h">Age ${Math.floor(d.age)}${d.drawing ? ' · drawing an income' : ''}</div>`
+    + series.map(s => { const r = s.rows.find(q => q.m === d.m) || s.rows[s.rows.length - 1]; return tipRow(s.color, esc(s.name), money(real ? r.real : r.bal)); }).join('')
     + `<div class="tt-sub">${real ? "in today's dollars" : 'future dollars'}</div>`,
     mx => { const a = x.invert(mx); let i = 0; main.rows.forEach((r, k) => { if (Math.abs(r.age - a) < Math.abs(main.rows[i].age - a)) i = k; }); return i; });
 }
 
 function renderSuperManager() {
   const el = $('#tools'); if (!el || !state) return;
-  const U = smUi(), C = superCfg(), accts = superAccts(), fy = fyOf();
+  const U = smUi(), C = superCfg(), R = SUPER_RULES, accts = superAccts(), fy = fyOf(), t = todayDate();
   const head = `<header class="lm-head">
       <div><h2>🦘 Superannuation Manager</h2>
-      <p>Your super balances, this year's contributions against the caps, and a projection to retirement with what-ifs for extra salary sacrifice, returns, fees and retirement age. Figures are estimates in Australian rules (15% contributions tax, ${fy.label} tax rates); they aren't financial advice.</p></div>
+      <p>Your super under Australian rules for ${R.fy}: the ${R.sg}% Super Guarantee paid with each payday, concessional and non-concessional caps per person, government contributions, Division 293 and 296 tax, preservation and access, and an account-based pension in retirement measured against the ASFA Retirement Standard. Estimates only, not financial advice.</p></div>
       <div class="cm-head-actions"><a class="btn ghost sm" href="#/master/inflows">✎ Add or edit super accounts</a></div>
     </header>`;
   if (!accts.length) {
     el.innerHTML = `<div class="lm cm sm">${head}<div class="tool-empty cm-empty"><div class="tool-ico">🦘</div><h2>No super accounts yet</h2>
-      <p>Add an inflow account with the type <b>Superannuation</b> (or Pension / Retirement) in Master Data → Inflow accounts. Its form asks for your salary, employer rate, salary sacrifice, fees and birth year.</p>
+      <p>Add an inflow account with the type <b>Superannuation</b> in Master Data → Inflow accounts. Its form asks for the member, salary, contributions, fees (as shown in your fund's PDS), net return and birth year.</p>
       <a class="btn primary" href="#/master/inflows">＋ Add a super account</a></div></div>`;
     return;
   }
-  if (U.sel !== 'all' && !accts.find(a => a.id === U.sel)) U.sel = 'all';
-  const shown = U.sel === 'all' ? accts : accts.filter(a => a.id === U.sel);
+  const allMems = superMembers(accts);
+  if (U.sel !== 'all' && !allMems.some(m => m.name === U.sel)) U.sel = 'all';
+  const shown = U.sel === 'all' ? accts : accts.filter(a => memberOf(a) === U.sel);
   const colors = ['#8ea2ff', '#2dd4bf', '#f5a524', '#f472b6', '#a3e635'];
   const colorOf = a => colors[accts.indexOf(a) % colors.length];
-  const opts = { extraFn: U.extraFn, ret: U.ret, fee: U.fee, age: U.age };
-  const P = shown.map(a => ({ a, base: superProject(a), sc: superProject(a, opts) }));
-  const total = accts.reduce((s, a) => s + (+a.balance || 0), 0), shownBal = shown.reduce((s, a) => s + (+a.balance || 0), 0);
-  const sum = k => P.reduce((s, p) => s + p.sc[k], 0), sumB = k => P.reduce((s, p) => s + p.base[k], 0);
-  const atRet = sum('bal'), atRetReal = sum('real'), baseReal = sumB('real');
-  const maxYears = Math.max(...P.map(p => p.sc.months / 12));
-  const retireAge = Math.max(...P.map(p => p.sc.retire));
-  const lasts = superLasts(atRet, retireAge, maxYears);
-  const fyRows = shown.map(a => ({ a, ...superThisFY(a, U.extraFn) }));
+  const what = { extraFn: U.extraFn, ret: U.ret, fee: U.fee, age: U.age }, hasWhat = U.extraFn || U.ret != null || U.fee || U.age != null;
+  const S = superSim(shown, what), B = hasWhat ? superSim(shown) : S;
+  const mems = superMembers(shown, Object.fromEntries(superMembers(shown).map(m => [m.name, U.extraFn])));
+  const one = mems.length === 1 ? mems[0] : null;
+  const fyDone = Math.min(1, Math.max(0, dayDiff(fy.start, t) / 365));
+  const lump = ASFA[C.std].lump[S.couple ? 'couple' : 'single'];
+  const at67 = (() => { const r = S.rows.reduce((p, q) => (Math.abs(q.age - R.pensionAge) < Math.abs(p.age - R.pensionAge) ? q : p)); return r.real; })();
   const missing = shown.filter(a => smMissing(a).length);
-  const fees = P.reduce((s, p) => s + (+p.a.balance || 0) * (+p.a.feePct || 0) / 100 + (+p.a.feeAdmin || 0), 0);
-  const tot = k => P.reduce((s, p) => s + p.sc.tot[k], 0);
-  const parts = [['Today\'s balance', tot('start'), '#8ea2ff'], ['Employer contributions', tot('employer'), '#2dd4bf'], ['Salary sacrifice', tot('sacrifice'), '#a3e635'],
-    ['After-tax contributions', tot('personal'), '#facc15'], ['Investment earnings', tot('earnings'), '#60a5fa'], ['Contributions tax', -tot('tax'), '#f87171'],
-    ['Fees', -tot('fees'), '#fb923c'], ['Insurance in super', -tot('ins'), '#f472b6']].filter(p => Math.abs(p[1]) >= 1);
+  const tot = S.tot, parts = [['Balance today', tot.start, '#8ea2ff'], ['Employer (SG)', tot.employer, '#2dd4bf'], ['Salary sacrifice', tot.sacrifice, '#a3e635'],
+    ['Personal deductible', tot.deductible, '#84cc16'], ['After-tax contributions', tot.personal, '#facc15'], ['Government (LISTO, co-contribution)', tot.gov, '#22d3ee'],
+    ['Investment earnings', tot.earnings, '#60a5fa'], ['Contributions tax (15% + Div 293)', -tot.tax, '#f87171'], ['Division 296 tax', -tot.div296, '#ef4444'],
+    ['Administration fees', -tot.fees, '#fb923c'], ['Insurance premiums', -tot.ins, '#f472b6']].filter(p => Math.abs(p[1]) >= 1);
   const big = Math.max(...parts.map(p => Math.abs(p[1])));
-  const one = shown.length === 1 ? shown[0] : null;
-  const salary = one ? +one.superSalary || 0 : 0, mr = marginalRate(salary);
-  const extraYear = U.extraFn * 26, takeHome = extraYear * (1 - mr), taxSaved = extraYear * (mr - 0.15);
+  const mr = one ? marginalRate(one.income) : 0, extraYear = U.extraFn * 26;
+  const lastsTxt = S.lasts ? `age ${Math.floor(S.lasts)}` : `beyond ${Math.floor(S.rows[S.rows.length - 1].age)}`;
+  const fees50 = a => (+a.feeAdmin || 0) + (adminPctOf(a) + investPctOf(a)) / 100 * 50000;
+  const flag = (cond, cls, html) => (cond ? `<li class="${cls}">${html}</li>` : '');
 
   el.innerHTML = `<div class="lm cm sm">${head}
-    ${accts.length > 1 ? `<div class="lm-pick">${[{ id: 'all', name: 'All accounts' }, ...accts].map(a => `<button type="button" class="chip${U.sel === a.id ? ' active' : ''}" data-sm-sel="${a.id}">${a.id === 'all' ? '' : '🦘 '}${esc(a.name)}</button>`).join('')}</div>` : ''}
-    ${missing.length ? `<div class="cm-fresh warn"><span>ℹ️</span><div>${missing.map(a => `<b>${esc(a.name)}</b> needs a ${smMissing(a).join(' and ')} for an accurate projection`).join('; ')}. <button type="button" class="linkish" data-sm-edit="${missing[0].id}">Add it</button></div></div>` : ''}
+    ${allMems.length > 1 ? `<div class="lm-pick">${[{ name: 'all' }, ...allMems].map(m => `<button type="button" class="chip${U.sel === m.name ? ' active' : ''}" data-sm-sel="${esc(m.name)}">${m.name === 'all' ? 'Household' : '👤 ' + esc(m.name)}</button>`).join('')}</div>` : ''}
+    ${missing.length ? `<div class="cm-fresh warn"><span>ℹ️</span><div>${missing.map(a => `<b>${esc(a.name)}</b> needs a ${smMissing(a).join(' and ')}`).join('; ')} for an accurate projection. <button type="button" class="linkish" data-sm-edit="${missing[0].id}">Add it</button></div></div>` : ''}
     <section class="lm-kpis">
-      ${kpi('Super balance', money(U.sel === 'all' ? total : shownBal), `${shown.length} account${shown.length === 1 ? '' : 's'}${U.sel === 'all' ? '' : ` · ${money(total, true)} across all`}`)}
-      ${kpi(`At retirement (age ${retireAge})`, money(U.real ? atRetReal : atRet, true), U.real ? `in today's dollars · ${money(atRet, true)} in future dollars` : `future dollars · ${money(atRetReal, true)} in today's`, 'good')}
-      ${kpi('Lasts until', lasts.never ? 'age 110+' : `age ${lasts.age}`, `drawing ${money(C.target, true)} a year (today's dollars)`, lasts.age >= C.endAge || lasts.never ? 'good' : 'bad')}
-      ${kpi(`Concessional ${fy.label}`, money(fyRows.reduce((s, r) => s + r.conc, 0)), shown.length === 1 ? `${fmtPct(fyRows[0].conc / C.ccap * 100, 0)} of the ${money(C.ccap, true)} cap` : 'employer + salary sacrifice', fyRows.some(r => r.conc > C.ccap) ? 'bad' : '')}
-      ${kpi('Fees a year', money(fees), shownBal ? `${fmtPct(fees / shownBal * 100, 2)} of the balance` : '', fees / Math.max(1, shownBal) > 0.012 ? 'warn' : '')}
-      ${kpi('Years to retirement', maxYears.toFixed(1), `retiring at ${retireAge}`)}
+      ${kpi('Total super balance', money(mems.reduce((s, m) => s + m.tsb, 0)), mems.map(m => `${esc(m.name)} ${money(m.tsb, true)}`).join(' · '))}
+      ${kpi(`At retirement${S.A.length === 1 ? ` (age ${S.retireAge})` : ''}`, money(U.real ? S.atRetReal : S.atRet, true), U.real ? `today's dollars · ${money(S.atRet, true)} future` : `future dollars · ${money(S.atRetReal, true)} today`, 'good')}
+      ${kpi(`ASFA ${C.std} (${S.couple ? 'couple' : 'single'})`, `${money(S.target, true)}/yr`, `needs about ${money(lump, true)} at ${R.pensionAge}; you're on track for ${money(at67, true)}`, at67 >= lump ? 'good' : 'bad')}
+      ${kpi('Income lasts until', lastsTxt, `${money(S.target, true)} a year in today's dollars, without the Age Pension`, !S.lasts || S.lasts >= C.endAge ? 'good' : 'bad')}
+      ${kpi(`Concessional ${fy.label}`, one ? money(one.conc) : money(mems.reduce((s, m) => s + m.conc, 0)), one ? `${fmtPct(one.conc / one.ccAvail * 100, 0)} of ${money(one.ccAvail, true)} available` : 'per person caps below', mems.some(m => m.conc > m.ccAvail) ? 'bad' : '')}
+      ${kpi('Fees on $50,000', shown.length === 1 ? money(fees50(shown[0])) : money(Math.min(...shown.map(fees50))) + '–' + money(Math.max(...shown.map(fees50))), 'standard comparison: admin + investment fees a year', '')}
     </section>
     <div class="lm-grid2">
-      <section class="card lm-card"><div class="lm-card-h"><h3>Projection to retirement</h3>
+      <section class="card lm-card"><div class="lm-card-h"><h3>Projection to age ${Math.round(S.rows[S.rows.length - 1].age)}</h3>
         <div class="seg" role="group"><button type="button" class="${U.real ? 'active' : ''}" data-sm-real="1">Today's $</button><button type="button" class="${U.real ? '' : 'active'}" data-sm-real="0">Future $</button></div></div>
         <div class="lm-chart" id="smChart"></div>
-        <p class="form-note">${U.extraFn || U.ret != null || U.fee || U.age != null ? `Dashed: without your what-ifs (${money(baseReal, true)} in today's dollars). ` : ''}Assumes salary grows ${C.wage}% a year and inflation of ${C.infl}%.</p></section>
+        <p class="form-note">Accumulation until ${S.A.length > 1 ? 'each member retires' : `age ${S.retireAge}`}, then an account-based pension paying ${money(S.target, true)} a year (rising with inflation), at least the legal minimum drawdown. Returns ${C.retReturn}% in retirement, tax-free up to the ${money(R.tbc, true)} transfer balance cap. Ages on the axis are ${esc(memberOf(S.primary.a))}'s.${hasWhat ? ' Dashed: without your what-ifs.' : ''}</p></section>
       <section class="card lm-card"><div class="lm-card-h"><h3>What-ifs</h3><button type="button" class="linkish" data-sm-reset>Reset</button></div>
         <div class="sm-whatif">
-          <label class="field"><span>Extra salary sacrifice per fortnight <b>${money(U.extraFn)}</b></span><input type="range" data-sm="extraFn" min="0" max="1000" step="10" value="${U.extraFn}"></label>
-          <label class="field"><span>Investment return <b>${(U.ret ?? (one ? +one.returnPct || 7 : 7)).toFixed(1)}% a year</b></span><input type="range" data-sm="ret" min="2" max="10" step="0.5" value="${U.ret ?? (one ? +one.returnPct || 7 : 7)}"></label>
-          <label class="field"><span>Change in fees <b>${U.fee > 0 ? '+' : ''}${U.fee.toFixed(2)}% of balance</b></span><input type="range" data-sm="fee" min="-1" max="1" step="0.05" value="${U.fee}"></label>
-          <label class="field"><span>Retire at <b>${U.age ?? (one ? +one.retireAge || 67 : 67)}</b></span><input type="range" data-sm="age" min="55" max="75" step="1" value="${U.age ?? (one ? +one.retireAge || 67 : 67)}"></label>
+          <label class="field"><span>Extra salary sacrifice per fortnight${mems.length > 1 ? ', each' : ''} <b>${money(U.extraFn)}</b></span><input type="range" data-sm="extraFn" min="0" max="1000" step="10" value="${U.extraFn}"></label>
+          <label class="field"><span>Net return <b>${(U.ret ?? netReturnOf(shown[0])).toFixed(1)}% a year</b></span><input type="range" data-sm="ret" min="2" max="10" step="0.5" value="${U.ret ?? netReturnOf(shown[0])}"></label>
+          <label class="field"><span>Change in admin fees <b>${U.fee > 0 ? '+' : ''}${U.fee.toFixed(2)}% of balance</b></span><input type="range" data-sm="fee" min="-1" max="1" step="0.05" value="${U.fee}"></label>
+          <label class="field"><span>Retire at <b>${U.age ?? S.retireAge}</b></span><input type="range" data-sm="age" min="${R.preservation}" max="75" step="1" value="${U.age ?? S.retireAge}"></label>
         </div>
         <ul class="lm-insights">
-          ${atRetReal !== baseReal ? `<li>${atRetReal > baseReal ? 'Adds' : 'Takes away'} <b>${money(Math.abs(atRetReal - baseReal), true)}</b> at retirement in today's dollars (${money(Math.abs(atRet - sumB('bal')), true)} in future dollars).</li>` : ''}
-          ${U.extraFn && one ? `<li>Sacrificing ${money(extraYear, true)} a year costs about <b>${money(takeHome, true)}</b> in take-home pay at your ${(mr * 100).toFixed(0)}% marginal rate (incl. Medicare), saving roughly ${money(Math.max(0, taxSaved), true)} in tax.</li>` : ''}
-          ${U.extraFn && !one ? '<li>Pick one account above to see the take-home cost of salary sacrifice.</li>' : ''}
-          ${fyRows.filter(r => r.conc > C.ccap).map(r => `<li class="txt-bad"><b>${esc(r.a.name)}</b>: ${money(r.conc)} of concessional contributions is over the ${money(C.ccap)} cap. The excess is taxed at your marginal rate.</li>`).join('')}
-          ${fyRows.filter(r => r.conc <= C.ccap && C.ccap - r.conc > 500 && +r.a.superSalary > 45000).map(r => `<li><b>${esc(r.a.name)}</b> has <b>${money(C.ccap - r.conc)}</b> of concessional cap left this year. Salary sacrificing up to that taxes it at 15% instead of ${(marginalRate(+r.a.superSalary) * 100).toFixed(0)}%.</li>`).join('')}
-          ${fyRows.filter(r => r.nonc > C.nccap).map(r => `<li class="txt-bad"><b>${esc(r.a.name)}</b>: after-tax contributions of ${money(r.nonc)} are over the ${money(C.nccap)} cap.</li>`).join('')}
-          ${P.filter(p => (+p.a.superSalary || 0) + superThisFY(p.a).conc > 250000).map(p => `<li class="txt-warn"><b>${esc(p.a.name)}</b>: income plus concessional contributions is over $250,000, so an extra 15% (Division 293) applies to contributions.</li>`).join('')}
-          <li>${lasts.never ? `At ${money(C.target, true)} a year, the balance keeps growing past age 110.` : `At ${money(C.target, true)} a year (today's dollars) and ${C.retReturn}% returns in retirement, the balance lasts until about <b>age ${lasts.age}</b>${lasts.age < C.endAge ? `, short of age ${C.endAge}` : ''}. The Age Pension may top this up; it isn't included.`}</li>
+          ${flag(hasWhat, '', `${S.atRetReal >= B.atRetReal ? 'Adds' : 'Takes away'} <b>${money(Math.abs(S.atRetReal - B.atRetReal), true)}</b> at retirement in today's dollars; income lasts until ${lastsTxt} (was ${B.lasts ? 'age ' + Math.floor(B.lasts) : 'beyond ' + Math.floor(B.rows[B.rows.length - 1].age)}).`)}
+          ${flag(U.extraFn && one, '', `Sacrificing ${money(extraYear, true)} a year costs about <b>${money(extraYear * (1 - mr), true)}</b> in take-home pay at a ${(mr * 100).toFixed(0)}% marginal rate (incl. Medicare); it's taxed at 15% in super instead, saving about ${money(Math.max(0, extraYear * (mr - 0.15)), true)}.`)}
+          ${flag(U.age != null && U.age < R.unrestricted, 'muted', `Retiring before ${R.unrestricted} means meeting the retirement condition of release: you can reach your super from ${R.preservation} once you've left work.`)}
+          ${flag(U.age != null && U.age < R.pensionAge, 'muted', `The Age Pension isn't available until ${R.pensionAge}, so the gap is funded from super alone.`)}
         </ul></section>
     </div>
+    <section class="card lm-card"><div class="lm-card-h"><h3>Contributions ${fy.label}</h3><small class="muted">per person · 1 July – 30 June · ${Math.round(fyDone * 100)}% of the year gone</small></div>
+      <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Member</th><th>Super Guarantee</th><th>Salary sacrifice &amp; deductible</th><th>Concessional cap</th><th>Non-concessional</th><th>Government</th></tr></thead><tbody>
+        ${mems.map(m => { const u = m.conc / m.ccAvail, per = PAY_PERIODS[m.payFreq] || PAY_PERIODS.fortnightly;
+          return `<tr><td><span class="lm-name">👤 ${esc(m.name)}</span><small>${m.age != null ? `age ${Math.floor(m.age)} · ` : ''}TSB ${money(m.tsb, true)}${m.income ? ` · salary ${money(m.income, true)}` : ''}</small></td>
+          <td class="num">${money(m.emp)}<small>${money(m.emp / per[1])} each ${per[0]} (Payday Super)</small></td>
+          <td class="num">${money(m.sac + m.ded)}${m.ded ? `<small>${money(m.ded)} deductible</small>` : ''}</td>
+          <td><div class="lm-share bm-fund ${u > 1 ? 'none' : u > 0.9 ? 'partial' : 'ok'}"><i style="width:${Math.min(100, u * 100).toFixed(0)}%"></i></div><small>${money(m.conc, true)} of ${money(m.ccAvail, true)}${m.carry ? ` (incl. ${money(m.carry, true)} carried forward)` : ''} · ~${money(m.conc * fyDone, true)} so far</small></td>
+          <td class="num">${money(m.nonc)}<small>${m.ncCap ? `cap ${money(m.ncCap, true)}${m.bring > 1 ? ` · up to ${money(m.ncAvail, true)} with bring-forward` : ''}` : 'nil cap'}</small></td>
+          <td class="num">${m.listo || m.co ? money(m.listo + m.co) : '—'}<small>${m.listo ? `LISTO ${money(m.listo)}` : ''}${m.listo && m.co ? ' · ' : ''}${m.co ? `co-contribution ${money(m.co)}` : ''}${!m.listo && !m.co ? 'not eligible' : ''}</small></td></tr>`; }).join('')}
+      </tbody></table></div>
+      <ul class="lm-insights">
+        ${mems.map(m => [
+          flag(m.conc > m.ccAvail, 'txt-bad', `<b>${esc(m.name)}</b>: concessional contributions of ${money(m.conc)} exceed the ${money(m.ccAvail)} available. The excess is taxed at the marginal rate (less a 15% offset) unless released.`),
+          flag(m.conc <= m.ccAvail && m.ccAvail - m.conc >= 500 && m.income > R.coHigh, '', `<b>${esc(m.name)}</b> has <b>${money(m.ccAvail - m.conc)}</b> of concessional cap left. Salary sacrifice or a personal deductible contribution is taxed at 15% instead of ${(marginalRate(m.income) * 100).toFixed(0)}%.`),
+          flag(m.tsb < R.cfTsb && !m.carry && m.income > R.coHigh, 'muted', `<b>${esc(m.name)}</b>'s balance is under ${money(R.cfTsb, true)}, so unused concessional cap from the last five years can be carried forward. Check myGov and enter it on the account.`),
+          flag(m.nonc > m.ncAvail, 'txt-bad', `<b>${esc(m.name)}</b>: after-tax contributions of ${money(m.nonc)} exceed the ${money(m.ncAvail)} allowed.`),
+          flag(m.co === 0 && m.nonc === 0 && m.income > 0 && m.income < R.coHigh, '', `<b>${esc(m.name)}</b> could get a government co-contribution of up to ${money(Math.max(0, R.coMax - Math.max(0, m.income - R.coLow) * R.coMax / (R.coHigh - R.coLow)))} by making an after-tax contribution (50c per $1).`),
+          flag(m.d293 > 0, 'txt-warn', `<b>${esc(m.name)}</b>: income plus concessional contributions is over ${money(R.div293, true)}, so Division 293 adds about ${money(m.d293)} of tax.`),
+          flag(m.tsb > R.div296, 'txt-warn', `<b>${esc(m.name)}</b>: a balance over ${money(R.div296, true)} means Division 296 tax on part of the earnings.`),
+          flag(m.income > R.mcb, 'muted', `<b>${esc(m.name)}</b>: the employer only has to pay SG on earnings up to ${money(R.mcb)} (the maximum contribution base).`),
+        ].join('')).join('')}
+        <li class="muted">Since 1 July 2026, employers pay SG with each payday and it must reach your fund within 7 business days. Check your fund's transactions against the amounts above.</li>
+      </ul></section>
     <div class="lm-grid2">
-      <section class="card lm-card"><div class="lm-card-h"><h3>Where your retirement balance comes from</h3><small class="muted">future dollars, with what-ifs</small></div>
+      <section class="card lm-card"><div class="lm-card-h"><h3>Where the money comes from</h3><small class="muted">today to retirement, future dollars${hasWhat ? ', with what-ifs' : ''}</small></div>
         <div class="sm-parts">${parts.map(([n, v, c]) => `<div class="sm-part"><span>${n}</span><div class="sm-bar"><i style="width:${(Math.abs(v) / big * 100).toFixed(1)}%;background:${c}"></i></div><b class="${v < 0 ? 'txt-bad' : ''}">${v < 0 ? '−' : ''}${money(Math.abs(v), true)}</b></div>`).join('')}
-          <div class="sm-part total"><span>At retirement</span><div></div><b>${money(atRet, true)}</b></div></div>
-        <p class="form-note">Fees and insurance premiums inside super add up: ${money(tot('fees') + tot('ins'), true)} by retirement.</p></section>
-      <section class="card lm-card"><div class="lm-card-h"><h3>Contributions this financial year</h3><small class="muted">${fy.label} · 1 Jul – 30 Jun</small></div>
-        <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Account</th><th>Employer</th><th>Salary sacrifice</th><th>Concessional cap</th><th>After-tax</th></tr></thead><tbody>
-          ${fyRows.map(r => { const sg = (r.a.sgRate === '' || r.a.sgRate == null ? 12 : +r.a.sgRate), emp = (+r.a.superSalary || 0) * sg / 100, u = r.conc / C.ccap;
-            return `<tr><td><span class="lm-name">🦘 ${esc(r.a.name)}</span><small>${esc(r.a.institution || '')}${r.a.superSalary ? ` · salary ${money(r.a.superSalary, true)}` : ''}</small></td>
-            <td class="num">${money(emp)}<small>${sg}% of salary</small></td><td class="num">${money(r.conc - emp)}${U.extraFn ? `<small>incl. ${money(U.extraFn * 26, true)} what-if</small>` : ''}</td>
-            <td><div class="lm-share bm-fund ${u > 1 ? 'none' : u > 0.9 ? 'partial' : 'ok'}"><i style="width:${Math.min(100, u * 100).toFixed(0)}%"></i></div><small>${money(r.conc, true)} of ${money(C.ccap, true)}</small></td>
-            <td class="num">${money(r.nonc)}<small>cap ${money(C.nccap, true)}</small></td></tr>`; }).join('')}
+          <div class="sm-part total"><span>At retirement</span><div></div><b>${money(S.atRet, true)}</b></div></div>
+        <p class="form-note">In retirement to age ${Math.round(S.rows[S.rows.length - 1].age)}: ${money(S.tot.drawn, true)} paid out as income, ${money(S.tot.retEarn, true)} earned tax-free and ${money(S.tot.retFees, true)} in fees.${S.A.length > 1 ? ' Each member\'s contributions stop when they retire.' : ''}</p></section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>Access and retirement rules</h3><small class="muted">per member</small></div>
+        <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Member</th><th>Age</th><th>Can access</th><th>Age Pension</th><th>Minimum drawdown</th></tr></thead><tbody>
+          ${mems.map(m => { const age = m.age; const yrs = n => (age == null ? '—' : n <= age ? 'now' : `in ${Math.ceil(n - age)} yrs`);
+            return `<tr><td><span class="lm-name">👤 ${esc(m.name)}</span></td><td>${age == null ? '—' : Math.floor(age)}</td>
+            <td>${yrs(R.preservation)}<small>from ${R.preservation} if retired, ${R.unrestricted} regardless</small></td><td>${yrs(R.pensionAge)}<small>from ${R.pensionAge}, means tested</small></td>
+            <td>${age == null ? '—' : `${(minDraw(Math.max(age, m.retireAge)) * 100).toFixed(0)}%`}<small>at ${Math.max(Math.floor(age ?? 0), m.retireAge)}</small></td></tr>`; }).join('')}
         </tbody></table></div>
-        <p class="form-note">Yearly estimates from the salary and amounts on each account. Unused concessional cap from the last five years can sometimes be carried forward if your balance is under $500,000.</p></section>
+        <ul class="lm-insights">
+          ${mems.map(m => [
+            flag(m.age != null && m.age >= R.preservation && m.age < R.unrestricted, '', `<b>${esc(m.name)}</b> has reached preservation age: a transition-to-retirement pension can pay up to 10% of the balance a year while still working.`),
+            flag(m.age != null && m.age >= R.downsizerAge, '', `<b>${esc(m.name)}</b> can make a downsizer contribution of up to ${money(R.downsizer, true)} from the sale of a home held 10+ years; it doesn't count towards the caps.`),
+          ].join('')).join('')}
+          <li class="muted">Minimum drawdowns: under 65 4%, 65–74 5%, 75–79 6%, 80–84 7%, 85–89 9%, 90–94 11%, 95+ 14%. Up to ${money(R.tbc, true)} each can move into the tax-free retirement phase.</li>
+        </ul></section>
     </div>
-    <section class="card lm-card"><div class="lm-card-h"><h3>Accounts</h3><small class="muted">click to focus</small></div>
-      <div class="lm-table-wrap"><table class="lm-table lm-glance"><thead><tr><th>Account</th><th>Balance</th><th>Age</th><th>Return</th><th>Fees</th><th>Insurance</th><th>At retirement</th><th></th></tr></thead><tbody>
-        ${accts.map(a => { const p = superProject(a), age = superAge(a);
-          return `<tr class="${U.sel === a.id ? 'sel' : ''}" data-sm-sel="${a.id}" tabindex="0"><td><span class="lm-name"><span class="cm-sw" style="background:${colorOf(a)}"></span>${esc(a.name)}</span><small>${esc(a.institution || typeRec('inflow', a.type).name)}</small></td>
-          <td class="num">${money(a.balance)}</td><td>${age != null ? Math.floor(age) : '<small class="muted">—</small>'}<small>retire ${+a.retireAge || 67}</small></td><td class="num">${(+a.returnPct || 7).toFixed(1)}%</td>
-          <td class="num">${(+a.feePct || 0).toFixed(2)}%<small>+ ${money(+a.feeAdmin || 0)}/yr</small></td><td class="num">${+a.insPremium ? money(a.insPremium) + '/yr' : '—'}</td>
-          <td class="num"><b>${money(p.real, true)}</b><small>today's $</small></td><td><button type="button" class="btn ghost sm" data-sm-edit="${a.id}">✎</button></td></tr>`; }).join('')}
-      </tbody></table></div></section>
+    <section class="card lm-card"><div class="lm-card-h"><h3>Accounts</h3><small class="muted">fees and insurance as shown in each fund's PDS</small></div>
+      <div class="lm-table-wrap"><table class="lm-table lm-glance"><thead><tr><th>Account</th><th>Balance</th><th>Net return</th><th>Admin fees</th><th>Investment fees</th><th>Fees on $50k</th><th>Insurance</th><th>Performance test</th><th></th></tr></thead><tbody>
+        ${shown.map(a => `<tr><td><span class="lm-name"><span class="cm-sw" style="background:${colorOf(a)}"></span>${esc(a.name)}</span><small>${esc(memberOf(a))} · ${SUPER_PRODUCTS[a.product] || 'Product not set'}${a.institution ? ' · ' + esc(a.institution) : ''}</small></td>
+          <td class="num">${money(a.balance)}</td><td class="num">${netReturnOf(a).toFixed(1)}%</td>
+          <td class="num">${money(+a.feeAdmin || 0)}/yr<small>+ ${adminPctOf(a).toFixed(2)}%</small></td><td class="num">${investPctOf(a).toFixed(2)}%<small>in the net return</small></td>
+          <td class="num"><b>${money(fees50(a))}</b></td><td class="num">${+a.insPremium ? money(a.insPremium) + '/yr' : '—'}</td>
+          <td>${a.product === 'smsf' ? '<small class="muted">not tested</small>' : a.perfTest === 'fail' ? '<span class="txt-bad">✗ Failed</span>' : a.perfTest === 'pass' ? '<span class="txt-good">✓ Passed</span>' : '<small class="muted">not recorded</small>'}</td>
+          <td><button type="button" class="btn ghost sm" data-sm-edit="${a.id}">✎</button></td></tr>`).join('')}
+      </tbody></table></div>
+      <ul class="lm-insights">
+        ${mems.filter(m => m.accts.length > 1).map(m => `<li class="txt-warn"><b>${esc(m.name)}</b> has ${m.accts.length} super accounts, paying ${money(m.accts.reduce((s, a) => s + (+a.feeAdmin || 0) + (+a.insPremium || 0), 0))} a year in fixed fees and premiums across them. Consider consolidating through myGov, after checking any insurance you'd lose.</li>`).join('')}
+        ${shown.filter(a => a.perfTest === 'fail').map(a => `<li class="txt-bad"><b>${esc(a.name)}</b> failed APRA's annual performance test. Compare it on the ATO's YourSuper comparison tool.</li>`).join('')}
+        ${shown.filter(a => +a.insPremium > 0 && superAge(a) != null && superAge(a) < R.insMinAge).map(a => `<li class="muted"><b>${esc(a.name)}</b>: members under ${R.insMinAge} only have insurance in super if they opted in.</li>`).join('')}
+        ${shown.filter(a => +a.insPremium > 0 && +a.balance < R.insMinBal).map(a => `<li class="muted"><b>${esc(a.name)}</b>: accounts under ${money(R.insMinBal)} only keep insurance if you opted in, and cover stops after 16 months without contributions.</li>`).join('')}
+        ${shown.filter(a => !a.perfTest && a.product !== 'smsf').length ? '<li class="muted">Record each fund\'s latest APRA performance test result on the account (Pass or Fail) to have failing funds flagged.</li>' : ''}
+      </ul></section>
     <section class="card lm-card"><div class="lm-card-h"><h3>Assumptions</h3><small class="muted">saved for all accounts</small></div>
       <div class="cm-map sm-cfg">
-        ${[['ccap', 'Concessional cap ($/yr)', 500], ['nccap', 'Non-concessional cap ($/yr)', 1000], ['wage', 'Salary growth (%/yr)', 0.1], ['infl', 'Inflation (%/yr)', 0.1], ['retReturn', 'Return in retirement (%/yr)', 0.1], ['target', "Retirement income (today's $/yr)", 1000], ['endAge', 'Plan to age', 1]]
+        <label class="field"><span>Retirement standard</span><select data-sm-cfg="std"><option value="comfortable"${C.std === 'comfortable' ? ' selected' : ''}>ASFA comfortable</option><option value="modest"${C.std === 'modest' ? ' selected' : ''}>ASFA modest</option></select></label>
+        <label class="field"><span>Household</span><select data-sm-cfg="household">${[['auto', 'From the accounts'], ['single', 'Single'], ['couple', 'Couple']].map(([v, l]) => `<option value="${v}"${C.household === v ? ' selected' : ''}>${l}</option>`).join('')}</select></label>
+        ${[['target', 'Own income target ($/yr, 0 = ASFA)', 1000], ['wage', 'Salary growth (%/yr)', 0.1], ['infl', 'Inflation (%/yr)', 0.1], ['retReturn', 'Return in retirement (%/yr)', 0.1], ['endAge', 'Plan to age', 1]]
           .map(([k, l, s]) => `<label class="field"><span>${l}</span><input type="number" inputmode="decimal" step="${s}" min="0" data-sm-cfg="${k}" value="${C[k]}"></label>`).join('')}
       </div>
-      <p class="form-note">Caps change most years with indexation, so check the current figures with the ATO. Projections ignore the Age Pension, tax on earnings beyond what returns already net out, and changes to rules.</p></section>
+      <p class="form-note">Rules for ${R.fy}: SG ${R.sg}%, maximum contribution base ${money(R.mcb)}, concessional cap ${money(R.ccap)}, non-concessional cap ${money(R.nccap)} (bring-forward under ${money(R.bf3, true)} / ${money(R.bf2, true)}), transfer balance cap ${money(R.tbc, true)}, Division 293 at ${money(R.div293, true)}, Division 296 above ${money(R.div296, true)}, LISTO up to ${money(R.listoMax)} under ${money(R.listoInc)}, co-contribution up to ${money(R.coMax)} (income ${money(R.coLow)}–${money(R.coHigh)}). ASFA Retirement Standard, ${ASFA.date}. Thresholds are indexed in later years; the projection holds them at today's values except the maximum contribution base.</p></section>
   </div>`;
-  drawSuperProjection($('#smChart'), [
-    ...(U.extraFn || U.ret != null || U.fee || U.age != null ? [{ name: 'Without what-ifs', color: '#64748b', base: true, rows: mergeRows(P.map(p => p.base.rows)) }] : []),
-    ...(P.length > 1 ? P.map(p => ({ name: p.a.name, color: colorOf(p.a), rows: p.sc.rows })) : []),
-    { name: P.length > 1 ? 'Total' : P[0].a.name, color: P.length > 1 ? '#e2e8f0' : colorOf(P[0].a), rows: mergeRows(P.map(p => p.sc.rows)) },
-  ], U.real);
-}
-// add several accounts' yearly rows together by the first account's ages (each account keeps its own age)
-function mergeRows(list) {
-  if (list.length === 1) return list[0];
-  const n = Math.max(...list.map(r => r.length));
-  return [...Array(n).keys()].map(i => {
-    const pts = list.map(r => r[Math.min(i, r.length - 1)]);
-    return { age: list[0][Math.min(i, list[0].length - 1)].age + Math.max(0, i - list[0].length + 1), bal: pts.reduce((s, p) => s + p.bal, 0), real: pts.reduce((s, p) => s + p.real, 0) };
-  });
+  const series = [];
+  if (hasWhat) series.push({ name: 'Without what-ifs', color: '#64748b', base: true, rows: B.rows });
+  if (shown.length > 1) for (const a of shown) series.push({ name: a.name, color: colorOf(a), thin: true, rows: S.rows.map(r => ({ ...r, bal: r.by[a.id], real: r.by[a.id] * (r.real / (r.bal || 1)) })) });
+  series.push({ name: shown.length > 1 ? 'Household' : shown[0].name, color: shown.length > 1 ? '#e2e8f0' : colorOf(shown[0]), main: true, rows: S.rows });
+  const age0 = S.primary.age0;
+  drawSuperProjection($('#smChart'), series, U.real, [{ age: R.preservation, label: 'access 60' }, { age: S.retireAge, label: 'retire' }, { age: R.pensionAge, label: 'Age Pension' }]
+    .filter((m, i, arr) => m.age > age0 && arr.findIndex(x => x.age === m.age) === i));
 }
 function wireSuperManager() {
   const root = $('#tools'), on = () => ui.page === 'super';
@@ -3257,18 +3385,19 @@ function wireSuperManager() {
   });
   root.addEventListener('change', e => {
     if (!on() || !e.target.dataset.smCfg) return;
-    const v = +e.target.value; if (!Number.isFinite(v) || v < 0) return toast('Enter a number', 'error');
-    state.settings.superCfg = { ...(state.settings.superCfg || {}), [e.target.dataset.smCfg]: v };
+    const k = e.target.dataset.smCfg, raw = e.target.value;
+    const v = ['std', 'household'].includes(k) ? raw : +raw;
+    if (typeof v === 'number' && (!Number.isFinite(v) || v < 0)) return toast('Enter a number', 'error');
+    state.settings.superCfg = { ...(state.settings.superCfg || {}), [k]: v };
     persist(() => Store.saveSettings(state.settings));
     const top = root.scrollTop; renderSuperManager(); root.scrollTop = top;
   });
-  root.addEventListener('keydown', e => { if (on() && e.key === 'Enter' && e.target.matches('tr[tabindex]')) e.target.click(); });
   root.addEventListener('click', e => {
     if (!on()) return;
     const U = smUi(), b = e.target.closest('[data-sm-sel],[data-sm-edit],[data-sm-reset],[data-sm-real]'); if (!b) return;
     const d = b.dataset;
-    if (d.smEdit) { e.stopPropagation(); openEditorFor(d.smEdit); return; }
-    if (d.smSel) U.sel = U.sel === d.smSel && b.tagName === 'TR' ? 'all' : d.smSel;
+    if (d.smEdit) { openEditorFor(d.smEdit); return; }
+    if (d.smSel) U.sel = d.smSel;
     else if ('smReset' in d) Object.assign(U, { extraFn: 0, ret: null, fee: 0, age: null });
     else if (d.smReal) U.real = d.smReal === '1';
     const top = root.scrollTop; renderSuperManager(); root.scrollTop = top;
@@ -3276,13 +3405,335 @@ function wireSuperManager() {
 }
 
 // task bar tools
+/* ------------------------------------------------------------------ */
+/* Settings: email alerts                                              */
+/* ------------------------------------------------------------------ */
+const MAIL_HORIZON = 35;                 // days of emails planned ahead each time the vault is open
+const WEEKDAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+const MAIL_FREQS = { event: 'When it happens', daily: 'Daily', weekly: 'Weekly', monthly: 'Monthly' };
+// what each kind of rule watches; "dated" rules can send one email per item ahead of its date
+const RULE_TYPES = {
+  upcoming: { icon: '📅', label: 'Payments coming up', dated: true, params: { days: 3, manualOnly: false },
+    describe: r => `${r.manualOnly ? 'Manual payments' : 'Loan, card and bill payments'} due in the next ${r.days} day${r.days == 1 ? '' : 's'}` },
+  overdue: { icon: '⏰', label: 'Manual payments overdue', dated: true, params: {},
+    describe: () => 'Manual payments whose due date has passed (skipped when a bank statement shows them paid)' },
+  renewal: { icon: '🛡️', label: 'Insurance renewals', dated: true, params: { days: 30 },
+    describe: r => `Policies renewing in the next ${r.days} days` },
+  cashShort: { icon: '⚠️', label: 'Cash in Hand short', params: {},
+    describe: () => "Cash in Hand is less than this month's payments still due" },
+  cardUtil: { icon: '💳', label: 'Credit card utilisation', params: { pct: 50 },
+    describe: r => `A card's balance is ${r.pct}% or more of its limit` },
+  unfunded: { icon: '🔌', label: 'Not covered by flows', params: {},
+    describe: () => "Loans, cards or bills whose payments aren't fully funded by a flow" },
+  priceChange: { icon: '📈', label: 'Bill price changes', params: {},
+    describe: () => 'A bank statement shows a bill was paid at a different amount' },
+  superCap: { icon: '🦘', label: 'Super contribution caps', params: {},
+    describe: () => 'A member is over the concessional or non-concessional cap' },
+  digest: { icon: '🗞️', label: 'Summary', params: {},
+    describe: () => 'Cash in Hand, reserved cash, investments, payments in the next 7 days and anything needing attention' },
+};
+const DEFAULT_RULES = [
+  { type: 'upcoming', on: true, freq: 'daily', time: '07:30', days: 3, manualOnly: true },
+  { type: 'digest', on: true, freq: 'weekly', time: '08:00', weekday: 1 },
+  { type: 'cashShort', on: true, freq: 'event', time: '08:00' },
+  { type: 'renewal', on: true, freq: 'event', time: '09:00', days: 30 },
+  { type: 'overdue', on: false, freq: 'daily', time: '18:00' },
+];
+function mailCfg() {
+  const m = state.settings.mail ||= { enabled: false, to: [], hide: false, rules: null };
+  if (!m.rules) m.rules = DEFAULT_RULES.map(r => ({ id: uid(), weekday: 1, monthday: 1, ...RULE_TYPES[r.type].params, ...r }));
+  return m;
+}
+const saveMailCfg = () => { persist(() => Store.saveSettings(state.settings)); mailSyncSoon(); };
+const freqText = r => r.freq === 'event' ? (RULE_TYPES[r.type].dated ? `once per item, at ${r.time}` : `once when it starts, then on each change`)
+  : r.freq === 'daily' ? `every day at ${r.time}` : r.freq === 'weekly' ? `${WEEKDAYS[r.weekday]}s at ${r.time}` : `on day ${r.monthday} of each month at ${r.time}`;
+const atTime = (d, hhmm) => { const [h, m] = String(hhmm || '08:00').split(':').map(Number); return new Date(d.getFullYear(), d.getMonth(), d.getDate(), h || 0, m || 0); };
+const ymdKey = d => isoDate(d).replace(/-/g, '');
+const plainText = s => new DOMParser().parseFromString(String(s), 'text/html').body.textContent;
+
+// what a rule would report on a given day: a list of {text, html, key, date}
+function ruleFindings(r, day) {
+  const M = metrics(), mm = v => money(v);
+  const label = row => row.kind === 'card' ? 'card repayment' : row.kind === 'loan' ? 'loan repayment' : 'bill';
+  const rowsBetween = (from, to) => {
+    const out = [];
+    for (let d = new Date(from.getFullYear(), from.getMonth(), 1); d <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1))
+      out.push(...upcomingFor(d.getFullYear(), d.getMonth()).rows.filter(x => x.date >= from && x.date <= to));
+    return out;
+  };
+  switch (r.type) {
+    case 'upcoming':
+      return rowsBetween(day, addDays(day, +r.days || 0)).filter(x => !r.manualOnly || !x.item.autopay).map(x => ({
+        key: `${x.item.id}:${ymdKey(x.date)}`, date: x.date,
+        text: `${x.item.name} (${label(x)}) ${mm(x.amount)} due ${fmtD(x.date, { weekday: 'short', day: 'numeric', month: 'short' })}${x.item.autopay ? ` · autopay${autoFrom(x.item) ? ' from ' + autoFrom(x.item).name : ''}` : ' · pay it yourself'}` }));
+    case 'overdue': {
+      const bank = state.bankStatements?.length ? bankTxns().filter(t => t.amt > 0) : [];
+      return rowsBetween(addDays(day, -7), addDays(day, -1)).filter(x => !x.item.autopay)
+        .filter(x => !(x.kind === 'bill' && bank.some(t => Math.abs(dayDiff(x.date, t.date)) <= 6 && billTextMatch(x.item, t.desc))))
+        .map(x => ({ key: `${x.item.id}:${ymdKey(x.date)}`, date: x.date, text: `${x.item.name} (${label(x)}) ${mm(x.amount)} was due ${fmtD(x.date, { weekday: 'short', day: 'numeric', month: 'short' })}. Check it's been paid.` }));
+    }
+    case 'renewal':
+      return insPolicies().map(b => ({ b, d: insRenewal(b) })).filter(x => x.d && x.d >= day && dayDiff(day, x.d) <= (+r.days || 30))
+        .map(x => ({ key: `${x.b.id}:${ymdKey(x.d)}`, date: x.d, text: `${x.b.name}${x.b.insurer ? ' (' + x.b.insurer + ')' : ''} renews ${fmtD(x.d, { day: 'numeric', month: 'short', year: 'numeric' })} at ${mm(insYearly(x.b))} a year. Compare quotes before then.` }));
+    case 'cashShort': {
+      const f = cashFigures();
+      return f.cash < f.stillDue ? [{ key: `${fmtD(todayDate(), { month: 'numeric', year: 'numeric' })}:${Math.round((f.stillDue - f.cash) / 500)}`, text: `Cash in Hand (${mm(f.cash)}) is ${mm(f.stillDue - f.cash)} short of the ${mm(f.stillDue)} of payments still due this month.` }] : [];
+    }
+    case 'cardUtil':
+      return state.cards.filter(k => +k.creditLimit && (+k.balance || 0) / k.creditLimit * 100 >= (+r.pct || 50)).map(k => {
+        const u = (+k.balance || 0) / k.creditLimit * 100;
+        return { key: `${k.id}:${Math.floor(u / 10)}`, text: `${k.name} is at ${u.toFixed(0)}% of its limit (${mm(k.balance)} of ${mm(k.creditLimit)}).` };
+      });
+    case 'unfunded':
+      return [...state.loans.map(x => ['loan', x]), ...state.cards.map(x => ['card', x]), ...state.bills.map(x => ['bill', x])]
+        .map(([k, x]) => ({ x, c: coverage(k, x, M) })).filter(o => o.c.need > 0.5 && o.c.frac < 0.995)
+        .map(o => ({ key: `${o.x.id}:${Math.round(o.c.funded)}`, text: `${o.x.name}: ${mm(o.c.need - o.c.funded)} a month isn't covered by a flow.` }));
+    case 'priceChange': {
+      const A = state.bankStatements?.length ? billAnalysis('all') : null;
+      return (A?.rows || []).filter(x => x.changed).map(x => ({ key: `${x.b.id}:${Math.round(x.ref * 100)}`, text: `${x.b.name}: ${x.variable ? 'payments averaged' : 'last paid'} ${mm(x.ref)}, ${x.change > 0 ? 'up' : 'down'} ${Math.abs(x.change).toFixed(0)}% on the ${mm(x.b.amount)} recorded.` }));
+    }
+    case 'superCap':
+      return superMembers(superAccts()).flatMap(m => [
+        m.conc > m.ccAvail && { key: `${m.name}:cc:${fyOf().label}`, text: `${m.name}: concessional contributions of ${mm(m.conc)} are over the ${mm(m.ccAvail)} available for ${fyOf().label}.` },
+        m.nonc > m.ncAvail && { key: `${m.name}:ncc:${fyOf().label}`, text: `${m.name}: after-tax contributions of ${mm(m.nonc)} are over the ${mm(m.ncAvail)} allowed.` },
+      ]).filter(Boolean);
+    case 'digest': {
+      const f = cashFigures(), next = rowsBetween(day, addDays(day, 7));
+      const warn = reminders().filter(x => x.level !== 'info').map(x => plainText(x.text));
+      return [
+        { text: `Cash in Hand ${mm(f.cash)} · Reserved this month ${mm(f.reserved)} (${mm(f.stillDue)} still due) · Investments ${mm(f.investments)}` },
+        { text: next.length ? `Next 7 days: ${next.length} payment${next.length === 1 ? '' : 's'}, ${mm(next.reduce((s, x) => s + x.amount, 0))}` : 'No payments in the next 7 days.' },
+        ...next.slice(0, 12).map(x => ({ text: `  ${fmtD(x.date, { weekday: 'short', day: 'numeric', month: 'short' })} · ${x.item.name} ${mm(x.amount)}${x.item.autopay ? ' (autopay)' : ''}` })),
+        ...(warn.length ? [{ text: 'Needs attention:' }, ...warn.slice(0, 8).map(w => ({ text: '  ' + w }))] : []),
+      ];
+    }
+  }
+  return [];
+}
+// render the email for some findings
+function mailCompose(r, items, when) {
+  const T = RULE_TYPES[r.type], cfg = mailCfg(), link = location.origin + location.pathname;
+  const hide = s => (cfg.hide ? s.replace(/-?[$€£¥₹]\s?[\d,]+(\.\d+)?[kKmM]?|\b(A|US|C|S)\$\s?[\d,.]+/g, '•••') : s);
+  const subject = r.type === 'digest' ? `${T.icon} Trajectory Hub summary · ${fmtD(when, { weekday: 'short', day: 'numeric', month: 'short' })}`
+    : items.length === 1 ? `${T.icon} ${hide(items[0].text).slice(0, 110)}` : `${T.icon} ${T.label}: ${items.length} items`;
+  const lines = items.map(i => hide(i.text));
+  const text = `${T.label}\n${T.describe(r)}\n\n${lines.map(l => (l.startsWith('  ') ? l : '• ' + l)).join('\n')}\n\nOpen Trajectory Hub: ${link}\n\nYou set up this email in Trajectory Hub → Settings (${freqText(r)}).`;
+  const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;color:#0f172a">
+    <h2 style="font-size:18px;margin:0 0 4px">${T.icon} ${esc(T.label)}</h2><p style="color:#64748b;margin:0 0 14px;font-size:13px">${esc(T.describe(r))}</p>
+    <ul style="padding-left:18px;margin:0 0 16px;font-size:14px;line-height:1.5">${lines.map(l => (l.startsWith('  ') ? `<li style="list-style:none;margin-left:-4px;color:#334155">${esc(l.trim())}</li>` : `<li>${esc(l)}</li>`)).join('')}</ul>
+    <p><a href="${esc(link)}" style="color:#4f46e5">Open Trajectory Hub</a></p>
+    <p style="color:#94a3b8;font-size:12px">You set up this email in Trajectory Hub → Settings (${esc(freqText(r))}).</p></div>`;
+  return { subject, text, html };
+}
+// every email the rules will send over the next few weeks
+function mailPlan() {
+  const cfg = mailCfg(), now = new Date(), end = addDays(todayDate(), MAIL_HORIZON), out = [];
+  if (!cfg.enabled || !cfg.to.length) return out;
+  const soon = now; // due straight away: the server's next check (every 30 s) sends it, and re-planning never pushes it back
+  const push = (r, at, items, key) => {
+    if (!items.length) return;
+    out.push({ id: `${r.id}:${key}`.slice(0, 100), rule: r.type, at: at.toISOString(), to: cfg.to, ...mailCompose(r, items, at) });
+  };
+  for (const r of cfg.rules.filter(x => x.on && RULE_TYPES[x.type])) {
+    const T = RULE_TYPES[r.type];
+    if (r.freq === 'event') {
+      if (T.dated) {
+        // one email per item, sent on the day the rule first sees it (e.g. 3 days before it's due)
+        for (let d = todayDate(); d <= end; d = addDays(d, 1)) {
+          let at = atTime(d, r.time);
+          if (at < now) { if (dayDiff(todayDate(), d) !== 0) continue; at = soon; }
+          for (const f of ruleFindings(r, d)) if (!out.some(o => o.id === `${r.id}:${f.key}`.slice(0, 100))) push(r, at, [f], f.key);
+        }
+      } else {
+        // a state (cash short, over a cap…): one email for each new situation, sent now; the server skips ids it has already sent
+        const fs = ruleFindings(r, todayDate());
+        if (fs.length) push(r, atTime(todayDate(), r.time) > now ? atTime(todayDate(), r.time) : soon, fs, fs.map(f => f.key).join('|').slice(0, 60));
+      }
+      continue;
+    }
+    for (let d = todayDate(); d <= end; d = addDays(d, 1)) {
+      if (r.freq === 'weekly' && d.getDay() !== +r.weekday) continue;
+      if (r.freq === 'monthly' && d.getDate() !== Math.min(+r.monthday || 1, daysIn(d.getFullYear(), d.getMonth()))) continue;
+      const at = atTime(d, r.time); if (at < now) continue;
+      push(r, at, ruleFindings(r, d), ymdKey(d));
+    }
+  }
+  return out.sort((p, q) => p.at.localeCompare(q.at)).slice(0, 500);
+}
+let mailTimer = null;
+function mailSyncSoon(ms = 2500) { clearTimeout(mailTimer); mailTimer = setTimeout(mailSync, ms); }
+async function mailSync() {
+  if (!state) return;
+  const cfg = mailCfg(), items = mailPlan();
+  // nothing to clear if alerts were never switched on
+  if (!cfg.enabled && !cfg.to.length && !ui.mailWasOn) return;
+  try {
+    const r = await Store.mail('POST', 'queue', { items });
+    ui.mailSync = { at: new Date(), queued: r.queued, error: null };
+    ui.mailWasOn = cfg.enabled;
+  } catch (e) { ui.mailSync = { at: new Date(), queued: 0, error: e.message }; }
+  if (ui.page === 'settings') renderSettingsStatus();
+}
+
+function renderSettings() {
+  const el = $('#tools'); if (!el || !state) return;
+  const cfg = mailCfg(), ed = ui.ruleEdit;
+  el.innerHTML = `<div class="lm cm st">
+    <header class="lm-head"><div><h2>⚙ Settings</h2>
+      <p>Email alerts: choose who gets them, what to watch for and how often. Alerts are worked out in this browser while the vault is unlocked, then queued on the Trajectory Hub server, which sends them on time even when the app is closed.</p></div></header>
+    <section class="card lm-card"><div class="lm-card-h"><h3>✉️ Email alerts</h3>
+        <label class="st-switch"><input type="checkbox" data-st="enabled"${cfg.enabled ? ' checked' : ''}><span></span><b>${cfg.enabled ? 'On' : 'Off'}</b></label></div>
+      <div class="cm-map st-grid">
+        <label class="field st-wide"><span>Send to (up to 5, comma separated)</span><input type="text" inputmode="email" autocomplete="email" data-st="to" placeholder="you@example.com" value="${esc(cfg.to.join(', '))}"></label>
+        <label class="check st-check st-wide"><input type="checkbox" data-st="hide"${cfg.hide ? ' checked' : ''}> Leave dollar amounts out of emails</label>
+      </div>
+      <div id="stStatus" class="st-status"><p class="muted">Checking the mail server…</p></div>
+      <div class="st-actions"><button type="button" class="btn ghost sm" data-st-test>✉️ Send a test email</button><button type="button" class="btn ghost sm" data-st-sync>⟳ Re-plan emails now</button></div>
+      <p class="form-note">Emails are planned ${MAIL_HORIZON} days ahead each time you unlock or change something, so open Trajectory Hub at least once a month to keep them coming. Queued emails wait on this server as plain text (the rest of your data stays encrypted); tick "Leave dollar amounts out" to keep figures out of them.</p></section>
+    <section class="card lm-card"><div class="lm-card-h"><h3>Alert rules</h3><button type="button" class="btn primary sm" data-st-add>＋ Add a rule</button></div>
+      ${ed ? ruleForm(ed) : ''}
+      <div class="lm-table-wrap"><table class="lm-table st-rules"><thead><tr><th>On</th><th>Condition</th><th>How often</th><th></th></tr></thead><tbody>
+        ${cfg.rules.map(r => { const T = RULE_TYPES[r.type]; return `<tr class="${r.on ? '' : 'off'}">
+          <td><input type="checkbox" data-st-on="${r.id}"${r.on ? ' checked' : ''} aria-label="Turn ${esc(T.label)} on or off"></td>
+          <td><span class="lm-name">${T.icon} ${esc(T.label)}</span><small>${esc(T.describe(r))}</small></td>
+          <td>${esc(MAIL_FREQS[r.freq])}<small>${esc(freqText(r))}</small></td>
+          <td class="bm-acts"><button type="button" class="btn ghost sm" data-st-preview="${r.id}" title="Preview">👁</button><button type="button" class="btn ghost sm" data-st-edit="${r.id}" aria-label="Edit">✎</button><button type="button" class="btn ghost sm danger" data-st-del="${r.id}" aria-label="Delete">✕</button></td></tr>`; }).join('') || '<tr><td colspan="4" class="muted">No rules yet.</td></tr>'}
+      </tbody></table></div>
+      <div id="stPreview"></div></section>
+    <div class="lm-grid2">
+      <section class="card lm-card"><div class="lm-card-h"><h3>Coming up</h3><small class="muted">next queued emails</small></div><div id="stUpcoming"><p class="muted">—</p></div></section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>Sent</h3><small class="muted">last 120 days</small></div><div id="stLog"><p class="muted">—</p></div></section>
+    </div>
+  </div>`;
+  renderSettingsStatus(true);
+}
+function ruleForm(ed) {
+  const T = RULE_TYPES[ed.type];
+  const sel = (k, opts, v) => `<select data-rf="${k}">${opts.map(([o, l]) => `<option value="${o}"${String(v) === String(o) ? ' selected' : ''}>${esc(l)}</option>`).join('')}</select>`;
+  return `<form class="st-form" data-st-form>
+    <div class="cm-map">
+      <label class="field"><span>Condition</span>${sel('type', Object.entries(RULE_TYPES).map(([k, t]) => [k, `${t.icon} ${t.label}`]), ed.type)}</label>
+      ${'days' in T.params ? `<label class="field"><span>${ed.type === 'renewal' ? 'Days before renewal' : 'Days ahead'}</span><input type="number" min="0" max="60" data-rf="days" value="${ed.days ?? T.params.days}"></label>` : ''}
+      ${'pct' in T.params ? `<label class="field"><span>Utilisation at least (%)</span><input type="number" min="1" max="100" data-rf="pct" value="${ed.pct ?? T.params.pct}"></label>` : ''}
+      ${'manualOnly' in T.params ? `<label class="field"><span>Which payments</span>${sel('manualOnly', [['true', 'Only ones I pay myself'], ['false', 'All, including autopay']], !!ed.manualOnly)}</label>` : ''}
+      <label class="field"><span>How often</span>${sel('freq', Object.entries(MAIL_FREQS), ed.freq)}</label>
+      ${ed.freq === 'weekly' ? `<label class="field"><span>On</span>${sel('weekday', WEEKDAYS.map((w, i) => [i, w]), ed.weekday ?? 1)}</label>` : ''}
+      ${ed.freq === 'monthly' ? `<label class="field"><span>Day of month</span><input type="number" min="1" max="31" data-rf="monthday" value="${ed.monthday ?? 1}"></label>` : ''}
+      <label class="field"><span>At</span><input type="time" data-rf="time" value="${esc(ed.time || '08:00')}" required></label>
+    </div>
+    <p class="form-note">${esc(T.describe({ ...T.params, ...ed }))}. ${ed.freq === 'event' ? (T.dated ? 'One email per item, the first time it qualifies.' : 'One email when this starts, and again only if the details change.') : "Nothing is sent on a day when there's nothing to report."}</p>
+    <div class="cm-imp-actions"><button type="button" class="btn ghost sm" data-st-cancel>Cancel</button><button type="submit" class="btn primary sm">${ed.id ? 'Save rule' : 'Add rule'}</button></div>
+  </form>`;
+}
+async function renderSettingsStatus(fetchLog) {
+  const box = $('#stStatus'); if (!box) return;
+  const s = ui.mailSync;
+  if (fetchLog || !ui.mailStatus) {
+    try { ui.mailStatus = await Store.mail('GET'); } catch (e) { ui.mailStatus = { error: e.message }; }
+  }
+  const M = ui.mailStatus; if (!$('#stStatus')) return;
+  const cfg = mailCfg();
+  box.innerHTML = M.error ? `<div class="cm-fresh warn"><span>⚠️</span><div>Couldn't reach the mail service: ${esc(M.error)}</div></div>`
+    : M.configured ? `<div class="cm-fresh"><span>✅</span><div>Sending through <b>${esc(M.smtp.host)}:${M.smtp.port}</b> (${esc(M.smtp.security)}) from <b>${esc(M.smtp.from)}</b>.
+        ${cfg.enabled ? `${M.pending} email${M.pending === 1 ? '' : 's'} queued${M.next ? `, next ${fmtD(new Date(M.next), { weekday: 'short', day: 'numeric', month: 'short' })} at ${new Date(M.next).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}` : ''}.` : 'Alerts are off.'}
+        ${s ? `<small>${s.error ? `<span class="txt-bad">Last plan failed: ${esc(s.error)}</span>` : `Planned ${s.queued} at ${s.at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' })}`}</small>` : ''}</div></div>`
+    : `<div class="cm-fresh warn"><span>🔧</span><div><b>The server can't send email yet.</b> ${esc(M.problem || '')}
+        <small>Create the settings file on the machine running the server (your SMTP provider gives you these values; for Gmail use an app password):</small>
+        <pre class="st-pre">mkdir -p ~/.trajectoryhub && cat > ${esc(M.file)} &lt;&lt;'EOF'
+{ "host": "smtp.example.com", "port": 587, "security": "starttls",
+  "username": "you@example.com", "password": "your-app-password",
+  "from": "you@example.com", "fromName": "Trajectory Hub" }
+EOF
+chmod 600 ${esc(M.file)}</pre><small>Then edit the file to put in your real values. No restart is needed.</small></div></div>`;
+  const up = $('#stUpcoming'), log = $('#stLog');
+  if (up) up.innerHTML = M.upcoming?.length ? `<ul class="st-list">${M.upcoming.map(u => `<li><span>${esc(u.subject)}</span><small>${new Date(u.at).toLocaleString(undefined, { weekday: 'short', day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' })}</small></li>`).join('')}</ul>`
+    : `<p class="muted">${cfg.enabled ? 'Nothing queued. Rules only send when there is something to report.' : 'Turn on email alerts to queue emails.'}</p>`;
+  if (log) log.innerHTML = M.log?.length ? `<ul class="st-list">${M.log.map(l => `<li class="${l.status}"><span>${l.status === 'sent' ? '✓' : l.status === 'failed' ? '✗' : '↻'} ${esc(l.subject)}</span><small>${new Date(l.at).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })} · ${esc(l.to)}${l.error ? ` · <span class="txt-bad">${esc(l.error)}</span>` : ''}</small></li>`).join('')}</ul>`
+    : '<p class="muted">No emails sent yet.</p>';
+}
+function wireSettings() {
+  const root = $('#tools'), on = () => ui.page === 'settings';
+  const rerender = () => { const top = root.scrollTop; renderSettings(); root.scrollTop = top; };
+  const readForm = f => {
+    const ed = { ...ui.ruleEdit };
+    for (const x of f.querySelectorAll('[data-rf]')) {
+      const k = x.dataset.rf, v = x.value;
+      ed[k] = k === 'manualOnly' ? v === 'true' : ['days', 'pct', 'weekday', 'monthday'].includes(k) ? +v : v;
+    }
+    return ed;
+  };
+  root.addEventListener('change', e => {
+    if (!on()) return;
+    const cfg = mailCfg(), d = e.target.dataset;
+    if (d.st === 'enabled') {
+      if (e.target.checked && !cfg.to.length) { e.target.checked = false; toast('Add an email address first', 'error'); $('[data-st="to"]')?.focus(); return; }
+      cfg.enabled = e.target.checked; saveMailCfg();
+      logActivity('✉️', `Email alerts turned ${cfg.enabled ? 'on' : 'off'}`, '#/settings'); rerender();
+    } else if (d.st === 'to') {
+      const list = e.target.value.split(/[,;\s]+/).map(s => s.trim()).filter(Boolean);
+      const bad = list.filter(x => !/^[^@\s<>,;"]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,24}$/.test(x));
+      if (bad.length) return toast(`Not an email address: ${bad[0]}`, 'error');
+      if (list.length > 5) return toast('Up to 5 addresses', 'error');
+      cfg.to = list; if (!list.length) cfg.enabled = false; saveMailCfg(); rerender();
+      toast(list.length ? 'Recipients saved' : 'Email alerts turned off (no recipients)');
+    } else if (d.st === 'hide') { cfg.hide = e.target.checked; saveMailCfg(); }
+    else if (d.stOn) { const r = cfg.rules.find(x => x.id === d.stOn); if (r) { r.on = e.target.checked; saveMailCfg(); rerender(); } }
+    else if (d.rf && ['type', 'freq'].includes(d.rf)) {
+      const ed = readForm(e.target.closest('form'));
+      if (d.rf === 'type') Object.assign(ed, RULE_TYPES[ed.type].params, { type: ed.type });
+      ui.ruleEdit = ed; rerender();
+    }
+  });
+  root.addEventListener('submit', e => {
+    if (!on() || !e.target.matches('[data-st-form]')) return;
+    e.preventDefault();
+    const cfg = mailCfg(), ed = readForm(e.target);
+    if (!/^\d\d:\d\d$/.test(ed.time || '')) return toast('Pick a time', 'error');
+    const rule = { weekday: 1, monthday: 1, ...ed, on: ed.on ?? true };
+    if (rule.id) cfg.rules = cfg.rules.map(r => (r.id === rule.id ? rule : r));
+    else cfg.rules.push({ ...rule, id: uid() });
+    ui.ruleEdit = null; saveMailCfg();
+    logActivity('✉️', `${ed.id ? 'Updated' : 'Added'} email rule "${RULE_TYPES[rule.type].label}" (${freqText(rule)})`, '#/settings');
+    rerender(); toast(ed.id ? 'Rule saved' : 'Rule added');
+  });
+  root.addEventListener('click', async e => {
+    if (!on()) return;
+    if (e.target.closest('[data-st-close]')) return e.target.closest('.st-preview').remove();
+    const b = e.target.closest('[data-st-add],[data-st-edit],[data-st-del],[data-st-cancel],[data-st-test],[data-st-sync],[data-st-preview]'); if (!b) return;
+    const cfg = mailCfg(), d = b.dataset;
+    if ('stAdd' in d) { ui.ruleEdit = { type: 'upcoming', freq: 'daily', time: '08:00', weekday: 1, monthday: 1, on: true, ...RULE_TYPES.upcoming.params }; rerender(); }
+    else if (d.stEdit) { ui.ruleEdit = { ...cfg.rules.find(r => r.id === d.stEdit) }; rerender(); }
+    else if ('stCancel' in d) { ui.ruleEdit = null; rerender(); }
+    else if (d.stDel) {
+      const r = cfg.rules.find(x => x.id === d.stDel); if (!r || !confirm(`Delete the "${RULE_TYPES[r.type].label}" rule?`)) return;
+      cfg.rules = cfg.rules.filter(x => x !== r); saveMailCfg();
+      logActivity('🗑️', `Deleted email rule "${RULE_TYPES[r.type].label}"`, '#/settings'); rerender();
+    } else if (d.stPreview) {
+      const r = cfg.rules.find(x => x.id === d.stPreview), fs = r ? ruleFindings(r, todayDate()) : [];
+      const m = fs.length ? mailCompose(r, fs, new Date()) : null;
+      $('#stPreview').innerHTML = `<div class="st-preview"><div class="st-preview-h"><b>Preview · if sent today</b><button type="button" class="up-close" data-st-close aria-label="Close">✕</button></div>
+        ${m ? `<div class="st-subj">${esc(m.subject)}</div><pre class="st-pre">${esc(m.text)}</pre>` : '<p class="muted">Nothing to report today, so no email would be sent.</p>'}</div>`;
+    } else if ('stTest' in d) {
+      if (!cfg.to.length) return toast('Add an email address first', 'error');
+      b.disabled = true;
+      try {
+        const m = mailCompose({ type: 'digest', freq: 'event', time: '08:00' }, ruleFindings({ type: 'digest' }, todayDate()), new Date());
+        await Store.mail('POST', 'test', { to: cfg.to, subject: 'Trajectory Hub test email', text: 'Email alerts are working.\n\n' + m.text, html: m.html });
+        toast(`Test email sent to ${cfg.to.join(', ')}`);
+        logActivity('✉️', `Sent a test email to ${cfg.to.join(', ')}`, '#/settings');
+      } catch (err) { toast(err.message, 'error'); }
+      b.disabled = false; renderSettingsStatus(true);
+    } else if ('stSync' in d) { await mailSync(); renderSettingsStatus(true); toast('Emails re-planned'); }
+  });
+}
+
 const TOOLS = {
   loans: { title: 'Loan Manager', icon: '🏦', blurb: 'Track every loan in one place: balances, rates, payoff dates and the interest still to pay.' },
-  stocks: { title: 'Stocks', icon: '📈', blurb: 'Follow your share holdings, their value and gains alongside the rest of your money.' },
   cards: { title: 'Credit Card Manager', icon: '💳', blurb: 'Card balances, limits, payoff projections and spending analysis from CSV statements.' },
   bills: { title: 'Bill Manager', icon: '🧾', blurb: 'Bill costs, due dates, savings plans and payment checks from bank statements.' },
   insurance: { title: 'Insurance Manager', icon: '🛡️', blurb: 'Premiums, cover, excesses and renewal dates for every policy.' },
   super: { title: 'Superannuation Manager', icon: '🦘', blurb: 'Super balances, contribution caps and a projection to retirement.' },
+  settings: { title: 'Settings', icon: '⚙', blurb: 'Email alerts and other preferences.' },
 };
 function renderTool(page) {
   if (page === 'loans') return renderLoanManager();
@@ -3290,6 +3741,7 @@ function renderTool(page) {
   if (page === 'bills') return renderBillManager();
   if (page === 'insurance') return renderInsuranceManager();
   if (page === 'super') return renderSuperManager();
+  if (page === 'settings') return renderSettings();
   const t = TOOLS[page];
   $('#tools').innerHTML = `<div class="tool-empty">
     <div class="tool-ico" aria-hidden="true">${t.icon}</div>
@@ -3386,7 +3838,9 @@ function renderAll({ graph = true } = {}) {
   if (ui.page === 'bills') renderBillManager();
   if (ui.page === 'insurance') renderInsuranceManager();
   if (ui.page === 'super') renderSuperManager();
+  if (ui.page === 'settings') renderSettings();
   renderBell();
+  mailSyncSoon();
   $('#currency').value = state.settings.currency;
   if (graph) G.update();
 }
@@ -3401,7 +3855,9 @@ function saveItem(kind, d, form) {
     case 'inflow': {
       doc = { name: d.name.trim(), type: d.type, institution: d.institution.trim(), accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, balance: n(d.balance) };
       const sup = isSuperType(typeRec('inflow', d.type));
-      for (const k of ['superSalary', 'sgRate', 'sacrifice', 'personal', 'feePct', 'feeAdmin', 'insPremium', 'returnPct', 'birthYear', 'retireAge']) doc[k] = sup ? n(d[k]) : null;
+      for (const k of ['superSalary', 'sgRate', 'sacrifice', 'personalDed', 'personal', 'carryForward', 'feeAdmin', 'adminPct', 'investPct', 'insPremium', 'returnPct', 'birthYear', 'retireAge']) doc[k] = sup ? n(d[k]) : null;
+      for (const k of ['member', 'product', 'perfTest', 'payFreq']) doc[k] = sup ? (d[k] || '').trim() : '';
+      doc.feePct = null;
       break;
     }
     case 'loan': doc = { name: d.name.trim(), type: d.type, lender: d.lender.trim(), accountNumber: (d.accountNumber || '').trim(), balance: n(d.balance), rate: n(d.rate), payment: n(d.payment), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay, autopayFrom: d.autopay ? d.autopayFrom || '' : '', term: n(d.term) }; break;
@@ -3723,6 +4179,12 @@ function wire() {
     } catch (err) { toast(err.message || 'Could not read that file', 'error'); }
   };
   $('#btnLock').onclick = () => lockVault('Vault locked');
+  $('#btnSignOut').onclick = async () => {
+    if (state) lockVault('Signed out');
+    await fetch('api/auth/logout', { method: 'POST', headers: { 'X-Requested-With': 'trajectoryhub' } }).catch(() => {});
+    location.replace('/login');
+  };
+  wireSettings();
 
   // Auto-lock after 15 minutes of inactivity
   let idle;
@@ -4592,6 +5054,7 @@ function lockVault(msg) {
   G.reset(); S.reset(); ui.expanded.clear();
   $('#tabBody').innerHTML = ''; $('#stats').innerHTML = '';
   $('#notifPanel').hidden = true; renderBell();
+  clearTimeout(mailTimer); ui.mailStatus = null; ui.mailSync = null; ui.ruleEdit = null;
   showVault('unlock', msg);
 }
 async function onVaultSubmit(e) {
@@ -4670,8 +5133,12 @@ function demoData() {
   I('Index Fund Brokerage', 'investment', 85, 'monthly', 'Brokerage', 64300);
   const sup = I('Super Fund', 'super', 0, 'monthly', 'Industry fund · Balanced', 118500);
   const psup = I('Partner Super', 'super', 0, 'monthly', 'Retail fund · Growth', 46200);
-  Object.assign(s.inflows.find(i => i.id === sup), { superSalary: 98000, sgRate: 12, sacrifice: 4000, personal: 0, feePct: 0.65, feeAdmin: 52, insPremium: 610, returnPct: 7, birthYear: t.getFullYear() - 38, retireAge: 67 });
-  Object.assign(s.inflows.find(i => i.id === psup), { superSalary: 64000, sgRate: 12, sacrifice: 0, personal: 1000, feePct: 1.1, feeAdmin: 78, insPremium: 340, returnPct: 7.5, birthYear: t.getFullYear() - 35, retireAge: 65 });
+  Object.assign(s.inflows.find(i => i.id === sup), { member: 'Alex', product: 'mysuper', perfTest: 'pass', payFreq: 'fortnightly', superSalary: 98000, sgRate: 12, sacrifice: 4000, personalDed: 0, personal: 0, carryForward: 0,
+    feeAdmin: 52, adminPct: 0.10, investPct: 0.55, insPremium: 610, returnPct: 7.2, birthYear: t.getFullYear() - 38, retireAge: 67 });
+  Object.assign(s.inflows.find(i => i.id === psup), { member: 'Sam', product: 'choice', perfTest: '', payFreq: 'monthly', superSalary: 54000, sgRate: 12, sacrifice: 0, personalDed: 0, personal: 1000, carryForward: 6500,
+    feeAdmin: 78, adminPct: 0.25, investPct: 0.85, insPremium: 340, returnPct: 7.0, birthYear: t.getFullYear() - 35, retireAge: 65 });
+  const osup = I('Old Employer Super', 'super', 0, 'monthly', 'Retail fund · Balanced', 8400);
+  Object.assign(s.inflows.find(i => i.id === osup), { member: 'Sam', product: 'mysuper', perfTest: 'fail', feeAdmin: 91, adminPct: 0.3, investPct: 0.9, insPremium: 180, returnPct: 6.2, birthYear: t.getFullYear() - 35, retireAge: 65 });
   const fre = I('Freelance Design', 'freelance', 1400, 'monthly');
   const rent = I('Maple St Rental', 'rental', 1950, 'monthly');
 

@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="theme-color" content="#050813" />
+  <title>Sign in · Trajectory</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&family=IBM+Plex+Mono:wght@500;600&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="login.css" />
+</head>
+<body>
+  <!-- background: drifting aurora, a faint grid and money "flows" with travelling sparks -->
+  <div class="sky" aria-hidden="true">
+    <div class="aurora a1"></div><div class="aurora a2"></div><div class="aurora a3"></div><div class="aurora a4"></div>
+    <div class="grid"></div>
+    <div class="stars"><i style="left:8%;top:14%;animation-delay:-0.4s"></i><i style="left:17%;top:72%;animation-delay:-1.8s"></i><i style="left:24%;top:33%;animation-delay:-2.9s"></i><i style="left:31%;top:88%;animation-delay:-0.9s"></i><i style="left:38%;top:8%;animation-delay:-3.3s"></i><i style="left:46%;top:61%;animation-delay:-1.2s"></i><i style="left:55%;top:22%;animation-delay:-2.2s"></i><i style="left:61%;top:79%;animation-delay:-0.1s"></i><i style="left:68%;top:41%;animation-delay:-3.7s"></i><i style="left:74%;top:12%;animation-delay:-1.5s"></i><i style="left:81%;top:66%;animation-delay:-2.6s"></i><i style="left:88%;top:29%;animation-delay:-0.7s"></i><i style="left:93%;top:84%;animation-delay:-3.1s"></i><i style="left:4%;top:48%;animation-delay:-2.0s"></i><i style="left:50%;top:93%;animation-delay:-1.0s"></i><i style="left:97%;top:52%;animation-delay:-2.4s"></i></div>
+    <svg class="flows" viewBox="0 0 1440 900" preserveAspectRatio="xMidYMid slice">
+      <defs>
+        <linearGradient id="g1" x1="0" x2="1"><stop offset="0" stop-color="#34d399" stop-opacity="0"/><stop offset=".5" stop-color="#34d399"/><stop offset="1" stop-color="#8ea2ff" stop-opacity="0"/></linearGradient>
+        <linearGradient id="g2" x1="0" x2="1"><stop offset="0" stop-color="#60a5fa" stop-opacity="0"/><stop offset=".5" stop-color="#a78bfa"/><stop offset="1" stop-color="#fb7185" stop-opacity="0"/></linearGradient>
+        <linearGradient id="g3" x1="0" x2="1"><stop offset="0" stop-color="#2dd4bf" stop-opacity="0"/><stop offset=".5" stop-color="#2dd4bf"/><stop offset="1" stop-color="#fbbf24" stop-opacity="0"/></linearGradient>
+      </defs>
+      <path id="p1" class="flow" d="M-60 640 C 260 520, 420 760, 720 600 S 1180 380, 1500 470" stroke="url(#g1)"/>
+      <path id="p2" class="flow" d="M-60 260 C 300 380, 520 140, 820 260 S 1220 520, 1500 330" stroke="url(#g2)"/>
+      <path id="p3" class="flow thin" d="M-60 800 C 380 700, 640 860, 960 760 S 1300 640, 1500 700" stroke="url(#g3)"/>
+      <path id="p4" class="flow thin" d="M-60 120 C 340 60, 600 220, 900 140 S 1260 40, 1500 110" stroke="url(#g1)"/>
+      <g class="sparks">
+        <circle r="3.2" fill="#a7f3d0"><animateMotion dur="9s" repeatCount="indefinite"><mpath href="#p1"/></animateMotion></circle>
+        <circle r="2.6" fill="#c4b5fd"><animateMotion dur="11s" begin="-4s" repeatCount="indefinite"><mpath href="#p2"/></animateMotion></circle>
+        <circle r="2.4" fill="#99f6e4"><animateMotion dur="13s" begin="-7s" repeatCount="indefinite"><mpath href="#p3"/></animateMotion></circle>
+        <circle r="2.2" fill="#bfdbfe"><animateMotion dur="15s" begin="-2s" repeatCount="indefinite"><mpath href="#p4"/></animateMotion></circle>
+        <circle r="2.8" fill="#fecdd3"><animateMotion dur="10s" begin="-6s" repeatCount="indefinite"><mpath href="#p2"/></animateMotion></circle>
+      </g>
+    </svg>
+    <div class="vignette"></div>
+  </div>
+
+  <main class="card" id="card">
+    <div class="brand">
+      <svg viewBox="0 0 40 40" aria-hidden="true">
+        <circle cx="9" cy="20" r="5" fill="#34d399"/>
+        <circle cx="31" cy="10" r="4" fill="#fb7185"/>
+        <circle cx="31" cy="30" r="4" fill="#60a5fa"/>
+        <path d="M13 18 Q22 10 27 10 M13 22 Q22 30 27 30" stroke="#a5b4fc" stroke-width="2" fill="none" stroke-linecap="round"/>
+      </svg>
+      <span>Trajectory</span>
+    </div>
+
+    <!-- sign in -->
+    <form id="signin" class="pane" hidden novalidate>
+      <h1>Welcome back</h1>
+      <p class="sub">Sign in with your username and the code from Google Authenticator.</p>
+      <label class="field"><span>Username</span>
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+      <label class="field"><span>Authenticator code</span>
+        <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="7" placeholder="••• •••" required /></label>
+      <p class="err" role="alert"></p>
+      <button class="go" type="submit">Sign in</button>
+      <p class="hint">The code changes every 30 seconds. Lost your phone? See “Sign-in” in the README.</p>
+    </form>
+
+    <!-- first run: step 1, pick a username -->
+    <form id="setup1" class="pane" hidden novalidate>
+      <h1>Set up sign-in</h1>
+      <p class="sub">Choose a username. Next you'll link Google Authenticator on your phone.</p>
+      <label class="field"><span>Username</span>
+        <input name="username" autocomplete="username" autocapitalize="none" spellcheck="false" minlength="3" maxlength="40" required /></label>
+      <p class="err" role="alert"></p>
+      <button class="go" type="submit">Continue</button>
+    </form>
+
+    <!-- first run: step 2, scan and confirm -->
+    <form id="setup2" class="pane" hidden novalidate>
+      <h1>Scan with Google Authenticator</h1>
+      <p class="sub">In the app tap <b>+</b>, then <b>Scan a QR code</b>.</p>
+      <div class="qr" id="qr" aria-label="QR code for Google Authenticator"></div>
+      <details class="manual"><summary>Can't scan? Enter the key instead</summary>
+        <p>Choose <b>Enter a setup key</b>, pick <b>Time based</b>, and type:</p>
+        <code id="secret"></code></details>
+      <label class="field"><span>Enter the 6-digit code it shows</span>
+        <input name="code" class="code" inputmode="numeric" autocomplete="one-time-code" pattern="\d{6}" maxlength="7" placeholder="••• •••" required /></label>
+      <p class="err" role="alert"></p>
+      <button class="go" type="submit">Finish setup</button>
+      <button class="link" type="button" id="restart">Start again</button>
+    </form>
+
+    <!-- first run, but not on this Mac -->
+    <div id="notlocal" class="pane" hidden>
+      <h1>Set up on your Mac first</h1>
+      <p class="sub">No account exists yet. For safety, sign-in can only be set up on the computer running Trajectory Hub. Open <code>http://localhost:8642</code> there.</p>
+    </div>
+
+    <p class="foot">🔒&nbsp; Signed-in sessions last 12 hours.</p>
+  </main>
+  <script src="login.js"></script>
+</body>
+</html>

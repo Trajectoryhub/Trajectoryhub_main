@@ -4,176 +4,46 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#070b16" />
-  <title>Trajectory Hub — Cash Flow Network</title>
+  <title>Trajectory</title>
+  <script>
+    // old links such as /#/cards still open the right page of Trajectory Hub
+    if (/^#\/./.test(location.hash)) location.replace('/hub' + location.hash);
+  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;600;700&family=IBM+Plex+Mono:wght@400;600&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="styles.css" />
-  <script src="https://cdn.jsdelivr.net/npm/d3@7.9.0/dist/d3.min.js"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="home.css" />
 </head>
-<body class="view-map locked">
-  <!-- Encrypted vault: create / unlock -->
-  <div class="vault" id="vault">
-    <form class="vault-card" id="vaultForm" autocomplete="off">
-      <svg class="vault-logo" viewBox="0 0 40 40" aria-hidden="true">
-        <circle cx="9" cy="20" r="5" fill="#34d399"/>
-        <circle cx="31" cy="10" r="4" fill="#fb7185"/>
-        <circle cx="31" cy="30" r="4" fill="#60a5fa"/>
-        <path d="M13 18 Q22 10 27 10 M13 22 Q22 30 27 30" stroke="#a5b4fc" stroke-width="2" fill="none" stroke-linecap="round"/>
-      </svg>
-      <h2 id="vaultTitle">Unlock your vault</h2>
-      <p id="vaultDesc" class="muted">Your data is stored encrypted in the PostgreSQL database.</p>
-      <label class="field"><span>Passphrase</span>
-        <input type="password" id="vaultPass" minlength="8" required autocomplete="current-password" />
-      </label>
-      <label class="field" id="vaultConfirmWrap"><span>Confirm passphrase</span>
-        <input type="password" id="vaultConfirm" minlength="8" autocomplete="new-password" />
-      </label>
-      <div class="vault-error" id="vaultError"></div>
-      <button class="btn primary block" id="vaultSubmit" type="submit">Unlock</button>
-      <div class="vault-foot">
-        <span class="lock-badge">🔒 AES-256-GCM · PBKDF2-SHA256</span>
-        <button type="button" class="linkish" id="vaultWipe">Forgot passphrase? Erase vault</button>
-      </div>
-    </form>
-  </div>
-
-  <header class="topbar">
-    <div class="brand">
-      <svg class="logo" viewBox="0 0 40 40" aria-hidden="true">
-        <circle cx="9" cy="20" r="5" fill="#34d399"/>
-        <circle cx="31" cy="10" r="4" fill="#fb7185"/>
-        <circle cx="31" cy="30" r="4" fill="#60a5fa"/>
-        <path d="M13 18 Q22 10 27 10 M13 22 Q22 30 27 30" stroke="#a5b4fc" stroke-width="2" fill="none" stroke-linecap="round"/>
-      </svg>
-      <div>
-        <h1>Trajectory Hub</h1>
-        <p>Map where every dollar flows</p>
-      </div>
-    </div>
-    <nav class="pagenav" id="pageNav" aria-label="Pages">
-      <a href="#/" data-page="home" class="active">◈ Home</a>
-      <a href="#/money" data-page="money">◎ Money Map</a>
-      <a href="#/master" data-page="master">⚙ Master Data</a>
-    </nav>
-    <div class="stats" id="stats"></div>
-    <button class="btn ghost sm bell-btn" id="btnBell" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel" hidden>🔔<span class="bell-n" hidden>0</span></button>
-    <div class="notif-panel" id="notifPanel" role="dialog" aria-label="Notifications" hidden></div>
-    <button class="btn ghost sm menu-btn" id="btnMenu" aria-label="Menu">☰</button>
-    <div class="actions" id="actions">
-      <div class="menu-tools">
-        <a href="#/loans" data-page="loans" class="btn ghost sm">🏦 Loan Manager</a>
-        <a href="#/stocks" data-page="stocks" class="btn ghost sm">📈 Stocks</a>
-        <a href="#/cards" data-page="cards" class="btn ghost sm">💳 Credit Card Manager</a>
-        <a href="#/bills" data-page="bills" class="btn ghost sm">🧾 Bill Manager</a>
-        <a href="#/insurance" data-page="insurance" class="btn ghost sm">🛡️ Insurance Manager</a>
-        <a href="#/super" data-page="super" class="btn ghost sm">🦘 Superannuation Manager</a>
-      </div>
-      <select id="currency" class="btn ghost sm" title="Currency">
-        <option selected>AUD</option><option>USD</option><option>EUR</option><option>GBP</option>
-        <option>INR</option><option>CAD</option><option>JPY</option><option>SGD</option>
-      </select>
-      <button class="btn ghost sm" id="btnDemo">Load demo</button>
-      <button class="btn ghost sm" id="btnExport" title="Download an encrypted backup">Backup</button>
-      <label class="btn ghost sm" title="Restore an encrypted backup">Restore<input type="file" id="fileImport" accept="application/json,.json" hidden /></label>
-      <button class="btn ghost sm danger" id="btnReset">Reset</button>
-      <button class="btn ghost sm" id="btnLock" title="Lock the vault">🔒 Lock</button>
-    </div>
+<body>
+  <div class="userbar"><span class="who"></span><button type="button">Sign out</button></div>
+  <header class="home-head">
+    <svg viewBox="0 0 40 40" aria-hidden="true">
+      <circle cx="9" cy="20" r="5" fill="#34d399"/>
+      <circle cx="31" cy="10" r="4" fill="#fb7185"/>
+      <circle cx="31" cy="30" r="4" fill="#60a5fa"/>
+      <path d="M13 18 Q22 10 27 10 M13 22 Q22 30 27 30" stroke="#a5b4fc" stroke-width="2" fill="none" stroke-linecap="round"/>
+    </svg>
+    <h1>Choose an app</h1>
+    <p>Your money tools, in one place.</p>
   </header>
-
-  <div class="shell">
-  <nav class="taskbar" id="taskbar" aria-label="Tools">
-    <a href="#/loans" data-page="loans"><span class="tb-ico" aria-hidden="true">🏦</span><span class="tb-label">Loan Manager</span></a>
-    <a href="#/stocks" data-page="stocks"><span class="tb-ico" aria-hidden="true">📈</span><span class="tb-label">Stocks</span></a>
-    <a href="#/cards" data-page="cards"><span class="tb-ico" aria-hidden="true">💳</span><span class="tb-label">Credit Card Manager</span></a>
-    <a href="#/bills" data-page="bills"><span class="tb-ico" aria-hidden="true">🧾</span><span class="tb-label">Bill Manager</span></a>
-    <a href="#/insurance" data-page="insurance"><span class="tb-ico" aria-hidden="true">🛡️</span><span class="tb-label">Insurance Manager</span></a>
-    <a href="#/super" data-page="super"><span class="tb-ico" aria-hidden="true">🦘</span><span class="tb-label">Super­annuation</span></a>
-  </nav>
-
-  <main class="layout">
-    <aside class="panel">
-      <div class="panel-head">
-        <nav class="tabs" id="tabs">
-          <button data-tab="inflows" class="active" title="Inflows"><span class="dot inflow"></span><span class="tab-label">Inflows</span></button>
-          <button data-tab="loans" title="Loans"><span class="dot loan"></span><span class="tab-label">Loans</span></button>
-          <button data-tab="cards" title="Credit cards"><span class="dot ccard"></span><span class="tab-label">Cards</span></button>
-          <button data-tab="bills" title="Bills"><span class="dot bill"></span><span class="tab-label">Bills</span></button>
-          <button data-tab="flows" title="Flows"><span class="dot flow"></span><span class="tab-label">Flows</span></button>
-        </nav>
-        <button class="panel-toggle" id="btnPanel" type="button" aria-expanded="true" aria-controls="tabBody" title="Collapse panel ( [ )">
-          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 5 7.5 10l5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </button>
-      </div>
-      <div class="tab-body" id="tabBody"></div>
-    </aside>
-
-    <section class="stage" id="stage">
-      <div class="stage-toolbar">
-        <div class="seg" id="layoutSeg">
-          <button data-layout="flow" class="active">Flow</button>
-          <button data-layout="organic">Organic</button>
-          <button data-layout="radial">Radial</button>
-        </div>
-        <button class="btn ghost sm toggle" id="btnConnect" title="Drag from an inflow to any node to create a flow">⇢ Connect</button>
-        <button class="btn ghost sm toggle active" id="btnParticles">✦ Particles</button>
-        <button class="btn ghost sm" id="btnFit">⤢ Fit</button>
-        <span class="hint">Drag to move · Scroll to zoom · <kbd>Shift</kbd>+drag from an inflow to connect · Double-click to unpin</span>
-      </div>
-      <svg id="graph" role="img" aria-label="Cash flow network graph"></svg>
-      <div class="tooltip" id="tooltip"></div>
-      <div class="legend" id="legend"></div>
-      <div class="empty" id="empty">
-        <div class="empty-orb"></div>
-        <h2>Your money map is empty</h2>
-        <p>Add an inflow account, a loan or a bill, then connect them with flows.</p>
-        <button class="btn primary" id="btnDemo2">Load demo data</button>
-      </div>
-    </section>
-  </main>
-
-  <main class="summary" id="summary" aria-label="Home: money map grouped by type and category">
-    <section class="stage" id="sumStage">
-      <div class="stage-toolbar">
-        <div class="seg" id="sumLayoutSeg">
-          <button data-layout="flow" class="active">Flow</button>
-          <button data-layout="organic">Organic</button>
-          <button data-layout="radial">Radial</button>
-        </div>
-        <button class="btn ghost sm" id="sumExpandAll">⊕ Expand all</button>
-        <button class="btn ghost sm" id="sumCollapseAll">⊖ Collapse all</button>
-        <button class="btn ghost sm" id="sumFit">⤢ Fit</button>
-        <span class="hint"><b id="sumStatus"></b> · Click a type or category to expand it · click its outline to collapse</span>
-      </div>
-      <svg id="sumGraph" role="img" aria-label="Summary money map grouped by inflow type, loan type and bill category"></svg>
-      <div class="tooltip" id="sumTooltip"></div>
-      <div class="legend" id="sumLegend"></div>
-      <div class="empty" id="sumEmpty">
-        <div class="empty-orb"></div>
-        <h2>Nothing to summarize yet</h2>
-        <p>Add inflow accounts, loans and bills in Master Data, or load the demo, to see them grouped by type and category.</p>
-        <button class="btn primary" id="btnDemo3">Load demo data</button>
-      </div>
-    </section>
-    <section class="upcoming" id="upcoming" aria-label="Upcoming loan and bill payments" hidden></section>
-  </main>
-
-  <main class="master" id="master" aria-label="Master data">
-    <nav class="md-nav" id="mdNav" aria-label="Master data sections"></nav>
-    <div class="md-body" id="mdBody"></div>
-  </main>
-
-  <main class="tools" id="tools" aria-live="polite"></main>
-  </div>
-
-  <nav class="mobile-nav" id="mobileNav">
-    <a href="#/" data-page="home" class="active"><span>◈</span>Home</a>
-    <button data-view="map"><span>◎</span>Money</button>
-    <button data-view="manage"><span>☰</span>Manage</button>
-    <a href="#/master" data-page="master"><span>⚙</span>Data</a>
-  </nav>
-
-  <div class="toast" id="toast"></div>
-  <script src="app.js"></script>
+  <ul class="apps">
+    <li>
+      <a class="app-card" href="/hub">
+        <figure style="margin:0">
+          <img src="img/trajectory-hub.svg" alt="Money flowing from income accounts to loans, cards and bills" width="480" height="300" />
+          <figcaption><b>Trajectory Hub</b><small>Map where every dollar flows: accounts, loans, cards, bills, insurance and super.</small></figcaption>
+        </figure>
+      </a>
+    </li>
+    <li>
+      <a class="app-card" href="/stocks">
+        <figure style="margin:0">
+          <img src="img/stock-analyzer.svg" alt="Rising share price chart" width="480" height="300" />
+          <figcaption><b>Stock Analyzer <span class="tag">Coming soon</span></b><small>Follow your share holdings, their value and gains.</small></figcaption>
+        </figure>
+      </a>
+    </li>
+  </ul>
+  <script src="home.js"></script>
 </body>
 </html>
