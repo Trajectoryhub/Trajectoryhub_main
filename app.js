@@ -24,10 +24,10 @@ const DEFAULT_INFLOW_TYPES = [
   ['freelance', 'Freelance / Contract', '🧑‍💻'], ['rental', 'Rental Income', '🏘️'],
   ['investment', 'Investments / Dividends', '📊'], ['pension', 'Pension / Retirement', '🌅'],
   ['benefits', 'Government Benefits', '🏛️'], ['side', 'Side Hustle', '⚡'],
-  ['gift', 'Gifts / Support', '🎁'], ['other', 'Other', '💰'],
+  ['gift', 'Gifts / Support', '🎁'], ['super', 'Superannuation', '🦘'], ['other', 'Other', '💰'],
 ];
 // inflow types whose account balances count as Investments (until the user sets the flag themselves)
-const INVEST_TYPES = new Set(['investment', 'pension']);
+const INVEST_TYPES = new Set(['investment', 'pension', 'super']);
 const isInvestType = t => (typeof t?.investment === 'boolean' ? t.investment : INVEST_TYPES.has(t?.id));
 const DEFAULT_LOAN_TYPES = [
   ['mortgage', 'Mortgage', '🏠'], ['auto', 'Auto Loan', '🚗'], ['student', 'Student Loan', '🎓'],
@@ -75,7 +75,7 @@ const maskAcct = n => { n = String(n || '').replace(/\s+/g, ''); return n ? (n.l
 const acctTag = n => (maskAcct(n) ? ` · <span class="acct" title="Account number (masked)">${esc(maskAcct(n))}</span>` : '');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const emptyState = () => ({
-  inflows: [], loans: [], cards: [], bills: [], flows: [], statements: [],
+  inflows: [], loans: [], cards: [], bills: [], flows: [], statements: [], bankStatements: [], activity: [],
   categories: defaultCategories(), inflowTypes: seedTypes(DEFAULT_INFLOW_TYPES), loanTypes: seedTypes(DEFAULT_LOAN_TYPES),
   frequencies: seedFrequencies(), settings: { currency: 'AUD', icons: [...DEFAULT_ICONS] },
 });
@@ -96,7 +96,7 @@ const cap1 = s => s[0].toUpperCase() + s.slice(1);
 // are the API token the server checks (it keeps only a SHA-256 hash of it).
 const Store = (() => {
   const ITER = 310000, LEGACY_DB = 'trajectoryhub';
-  const COLLECTIONS = ['inflows', 'loans', 'cards', 'bills', 'categories', 'flows', 'inflowTypes', 'loanTypes', 'frequencies', 'statements'];
+  const COLLECTIONS = ['inflows', 'loans', 'cards', 'bills', 'categories', 'flows', 'inflowTypes', 'loanTypes', 'frequencies', 'statements', 'bankStatements', 'activity'];
   const te = new TextEncoder(), td = new TextDecoder();
   let key = null, token = null, meta = null, legacy = null, preload = null;
 
@@ -286,11 +286,12 @@ function persist(fn) {
 const fmtCache = {};
 function money(v, compact) {
   const cur = state?.settings?.currency || 'AUD';
-  const k = cur + (compact ? 'c' : '') + (Math.abs(v) >= 1000 ? 'big' : '');
+  const av = Math.abs(v), k = cur + (compact ? 'c' : '') + (av >= 1e6 ? 'm' : av >= 1e4 ? 'k' : av >= 1000 ? 'big' : '');
+  // compact millions keep two decimals ($1.46M rather than $1M)
   fmtCache[k] ||= new Intl.NumberFormat(undefined, {
     style: 'currency', currency: cur, currencyDisplay: 'narrowSymbol',
-    maximumFractionDigits: compact || Math.abs(v) >= 1000 ? 0 : 2,
-    notation: compact && Math.abs(v) >= 10000 ? 'compact' : 'standard',
+    maximumFractionDigits: compact && av >= 1e6 ? 2 : compact || av >= 1000 ? 0 : 2,
+    notation: compact && av >= 10000 ? 'compact' : 'standard',
   });
   return fmtCache[k].format(v || 0);
 }
@@ -375,7 +376,7 @@ const emptyList = msg => `<div class="list-empty">${msg}</div>`;
 const formButtons = (e, kind) => `
   <div class="form-actions">
     <button class="btn primary" type="submit">${e.id ? 'Save changes' : 'Add ' + (KIND_LABEL[kind] || kind)}</button>
-    ${e.id ? '<button class="btn ghost" type="button" data-action="cancel">Cancel</button>' : ''}
+    ${e.id || e._draft ? '<button class="btn ghost" type="button" data-action="cancel">Cancel</button>' : ''}
   </div>`;
 const iconPicker = (sel = '🧾') => `
   <div class="icon-picker">
@@ -417,6 +418,14 @@ const Tabs = {
       </div>
       ${field('Current balance', num('balance', e.balance))}
       <p class="form-note">What the account holds today. Adds to <b>Cash in Hand</b>, or to <b>Investments</b> if its type counts as an investment.</p>
+      <div class="form-sub" data-super-only${isSuperType(typeRec('inflow', e.type || state.inflowTypes[0]?.id)) ? '' : ' hidden'}>
+        <div class="form-sub-h">🦘 Super details <small>for the Superannuation Manager</small></div>
+        <div class="row">${field('Salary (yearly, before tax)', num('superSalary', e.superSalary))}${field('Employer rate %', `<input name="sgRate" type="number" inputmode="decimal" step="0.5" min="0" max="30" placeholder="12" value="${e.sgRate ?? ''}">`)}</div>
+        <div class="row">${field('Salary sacrifice ($/yr)', num('sacrifice', e.sacrifice))}${field('After-tax contributions ($/yr)', num('personal', e.personal))}</div>
+        <div class="row">${field('Investment fee % a year', `<input name="feePct" type="number" inputmode="decimal" step="0.01" min="0" max="5" placeholder="e.g. 0.70" value="${e.feePct ?? ''}">`)}${field('Admin fee ($/yr)', num('feeAdmin', e.feeAdmin))}</div>
+        <div class="row">${field('Insurance premiums in super ($/yr)', num('insPremium', e.insPremium))}${field('Expected return % a year', `<input name="returnPct" type="number" inputmode="decimal" step="0.1" min="0" max="15" placeholder="7" value="${e.returnPct ?? ''}">`)}</div>
+        <div class="row">${field('Birth year', `<input name="birthYear" type="number" inputmode="numeric" min="1920" max="2020" placeholder="e.g. 1988" value="${e.birthYear ?? ''}">`)}${field('Retirement age', `<input name="retireAge" type="number" inputmode="numeric" min="50" max="80" placeholder="67" value="${e.retireAge ?? ''}">`)}</div>
+      </div>
       ${formButtons(e, 'inflow')}
     </form>`;
     if (part === 'form') return form;
@@ -528,13 +537,13 @@ const Tabs = {
   },
 
   bills(part = 'list') {
-    const e = editingItem('bill'), M = metrics();
+    const e = ui.editing?.kind === 'bill' ? editingItem('bill') : ui.billDraft || {}, M = metrics();
     const cats = [...state.categories];
     const usedUncat = state.bills.some(b => !state.categories.find(c => c.id === b.categoryId));
     const filtered = state.bills.filter(b => ui.billFilter === 'all' || (b.categoryId || '') === ui.billFilter || (ui.billFilter === '' && catOf(b) === UNCAT));
     const form = `
     <form class="card form" data-form="bill">
-      <div class="card-title">${e.id ? 'Edit bill' : 'New bill'}</div>
+      <div class="card-title">${e.id ? 'Edit bill' : e._draft ? e._title || 'New bill from bank statement' : 'New bill'}</div>
       ${field('Bill name', `<input name="name" required maxlength="60" placeholder="e.g. Electricity" value="${esc(e.name)}">`)}
       ${group('Icon', iconPicker(e.icon || '🧾'))}
       <div class="row">
@@ -549,6 +558,14 @@ const Tabs = {
       </div>
       ${field('Next due date', `<input name="firstDue" type="date" value="${esc(e.firstDue)}">`)}
       <p class="form-note">Needed for schedules less often than monthly (quarterly, annual…) and to pin weekly payments to a weekday. Otherwise the due day is used.</p>
+      <div class="form-sub" data-ins-only${isInsCat(e.categoryId ?? cats[0]?.id) || e.insType ? '' : ' hidden'}>
+        <div class="form-sub-h">🛡️ Policy details <small>for the Insurance Manager</small></div>
+        <div class="row">${field('Policy type', `<select name="insType"><option value="">Guess from the name</option>${INS_TYPES.map(t => opt(t.id, `${t.icon}  ${t.name}`, e.insType || '')).join('')}</select>`)}${field('Insurer', `<input name="insurer" maxlength="60" placeholder="optional" value="${esc(e.insurer)}">`)}</div>
+        <div class="row">${field('Cover (sum insured)', num('cover', e.cover))}${field('Excess', num('excess', e.excess))}</div>
+        ${field('Renewal date', `<input name="renewal" type="date" value="${esc(e.renewal)}">`)}
+      </div>
+      ${field('Statement match text', `<input name="matchText" maxlength="120" placeholder="optional · e.g. brightpower, energy dd" value="${esc(e.matchText)}" autocomplete="off" spellcheck="false">`)}
+      <p class="form-note">How this bill appears on your bank statement. The Bill Manager uses it to find payments; separate alternatives with commas. Left empty, the bill's name is used.</p>
       ${autopayFields(e)}
       ${formButtons(e, 'bill')}
     </form>`;
@@ -971,6 +988,7 @@ function setRateChange(l, iso, rate) {
   l.rateChanges = keep.sort((p, q) => p.date.localeCompare(q.date));
   persist(() => Store.put(collOf(l), l));
   toast(`Rate from ${fmtD(parseYMD(iso))} set to ${fmtPct(rate)}`);
+  logActivity('📈', `Rate on "${l.name}" from ${fmtD(parseYMD(iso))} set to ${fmtPct(rate)}`, collOf(l) === 'cards' ? '#/cards' : '#/loans');
   refreshLoanManager();
 }
 // re-render the whole page (totals, table, strategies) but keep the scroll position and open years
@@ -1568,9 +1586,15 @@ async function cmLoadFile(file) {
   if (!/\.(csv|txt|tsv)$/i.test(file.name) && !/csv|text/.test(file.type)) return toast('Choose a CSV statement export', 'error');
   const rows = cmParseCsv(await file.text());
   if (rows.length < 2) return toast('No rows found in that file', 'error');
-  const U = cmUi(), g = cmGuess(rows);
-  const cards = cmCards();
-  U.imp = { file: file.name, rows, ...g, cardId: (U.aCard !== 'all' && U.aCard !== 'none' ? U.aCard : '') || (cards.length === 1 ? cards[0].id : U.sel || '') };
+  const U = impUi(), g = cmGuess(rows);
+  if (ui.page === 'bills') {
+    const funds = state.bills.map(b => b.autopayFrom).filter(Boolean);
+    const common = [...new Set(funds)].sort((p, q) => funds.filter(x => x === q).length - funds.filter(x => x === p).length)[0];
+    U.imp = { file: file.name, rows, ...g, cardId: (U.aAcct !== 'all' && U.aAcct !== 'none' ? U.aAcct : '') || common || state.inflows[0]?.id || '' };
+  } else {
+    const cards = cmCards();
+    U.imp = { file: file.name, rows, ...g, cardId: (U.aCard !== 'all' && U.aCard !== 'none' ? U.aCard : '') || (cards.length === 1 ? cards[0].id : U.sel || '') };
+  }
   renderCmImport();
   $('#cmImport')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
@@ -1588,6 +1612,7 @@ function cmCommitImport() {
   renderCardManager();
   $('#cmAnalysis')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   toast(`Imported ${txns.length} transactions from ${imp.file}`);
+  logActivity('📥', `Imported card statement "${imp.file}" (${txns.length} transactions)`, '#/cards');
 }
 function cmDeleteStatement(id) {
   const s = state.statements.find(x => x.id === id); if (!s) return;
@@ -1597,6 +1622,7 @@ function cmDeleteStatement(id) {
   const U = cmUi();
   if (U.aPeriod === 'stmt:' + id) U.aPeriod = 'latest';
   if (U.fresh?.id === id) U.fresh = null;
+  logActivity('🗑️', `Deleted card statement "${s.file}"`, '#/cards');
   renderCardManager();
   toast('Statement deleted');
 }
@@ -1953,7 +1979,7 @@ function renderCmDetail(withControls = false) {
 }
 function renderCmImport() {
   const box = $('#cmImport'); if (!box) return;
-  const U = cmUi(), imp = U.imp;
+  const U = impUi(), imp = U.imp, bank = ui.page === 'bills';
   if (!imp) { box.innerHTML = ''; return; }
   const { txns, skipped } = cmBuild(imp);
   const ncol = Math.max(...imp.rows.slice(0, 40).map(r => r.length));
@@ -1966,19 +1992,21 @@ function renderCmImport() {
   box.innerHTML = `<div class="cm-imp">
     <div class="cm-imp-h"><h4>Import “${esc(imp.file)}”</h4><span class="muted">${imp.rows.length - imp.headerRow - 1} rows${imp.hasHeader ? ' · header found' : ' · no header row'}</span></div>
     <div class="cm-map">
-      <label class="field"><span>Card</span><select data-cm-imp="cardId"><option value="">Not linked to a card</option>${cards.map(c => `<option value="${c.id}"${c.id === imp.cardId ? ' selected' : ''}>💳 ${esc(c.name)}</option>`).join('')}</select></label>
+      ${bank ? `<label class="field"><span>Bank account</span><select data-cm-imp="cardId"><option value="">Not linked to an account</option>${state.inflows.map(c => `<option value="${c.id}"${c.id === imp.cardId ? ' selected' : ''}>🏦 ${esc(c.name)}</option>`).join('')}</select></label>`
+        : `<label class="field"><span>Card</span><select data-cm-imp="cardId"><option value="">Not linked to a card</option>${cards.map(c => `<option value="${c.id}"${c.id === imp.cardId ? ' selected' : ''}>💳 ${esc(c.name)}</option>`).join('')}</select></label>`}
       <label class="field"><span>Date column</span>${sel('date')}</label>
       <label class="field"><span>Date order</span><select data-cm-imp="fmt"><option value="dmy"${imp.fmt === 'dmy' ? ' selected' : ''}>Day / month / year</option><option value="mdy"${imp.fmt === 'mdy' ? ' selected' : ''}>Month / day / year</option></select></label>
       <label class="field"><span>Description column</span>${sel('desc')}</label>
       <label class="field"><span>Amounts</span><select data-cm-imp="amode"><option value="one"${useDC ? '' : ' selected'}>One amount column</option><option value="two"${useDC ? ' selected' : ''}>Separate debit &amp; credit</option></select></label>
-      ${useDC ? `<label class="field"><span>Debit (purchases)</span>${sel('debit', true)}</label><label class="field"><span>Credit (payments)</span>${sel('credit', true)}</label>`
+      ${useDC ? `<label class="field"><span>Debit (${bank ? 'money out' : 'purchases'})</span>${sel('debit', true)}</label><label class="field"><span>Credit (${bank ? 'money in' : 'payments'})</span>${sel('credit', true)}</label>`
         : `<label class="field"><span>Amount column</span>${sel('amt')}</label>
-      <label class="field"><span>Purchases appear as</span><select data-cm-imp="sign"><option value="pos"${imp.sign === 'pos' ? ' selected' : ''}>Positive amounts</option><option value="neg"${imp.sign === 'neg' ? ' selected' : ''}>Negative amounts</option></select></label>`}
+      <label class="field"><span>${bank ? 'Money out appears as' : 'Purchases appear as'}</span><select data-cm-imp="sign"><option value="pos"${imp.sign === 'pos' ? ' selected' : ''}>Positive amounts</option><option value="neg"${imp.sign === 'neg' ? ' selected' : ''}>Negative amounts</option></select></label>`}
       <label class="field"><span>Bank category (optional)</span>${sel('cat', true)}</label>
     </div>
-    <div class="cm-imp-sum">${txns.length ? `<b>${txns.length}</b> transactions · ${fmtD(parseYMD(txns[0].d))} – ${fmtD(parseYMD(txns[txns.length - 1].d))} · purchases <b class="txt-bad">${money(spent)}</b> · payments &amp; refunds <b class="txt-good">${money(credits)}</b>${skipped ? ` · <span class="txt-warn">${skipped} row${skipped === 1 ? '' : 's'} skipped</span>` : ''}` : '<span class="txt-bad">No transactions read with this mapping.</span>'}</div>
-    ${txns.length ? `<div class="lm-table-wrap"><table class="lm-table cm-preview"><thead><tr><th>Date</th><th>Description</th><th>Merchant</th><th>Category</th><th>Amount</th></tr></thead>
-      <tbody>${txns.slice(0, 8).map(t => { const c = CM_CAT[cmCatOf(t)]; return `<tr><td>${fmtD(parseYMD(t.d), { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="cm-desc">${esc(t.desc)}</td><td>${esc(cmMerchant(t.desc))}</td><td><span class="cm-cat" style="--c:${c.color}">${c.icon} ${c.name}</span></td><td class="num ${t.amt < 0 ? 'txt-good' : ''}">${money(t.amt)}</td></tr>`; }).join('')}</tbody></table></div>
+    <div class="cm-imp-sum">${txns.length ? `<b>${txns.length}</b> transactions · ${fmtD(parseYMD(txns[0].d))} – ${fmtD(parseYMD(txns[txns.length - 1].d))} · ${bank ? 'money out' : 'purchases'} <b class="txt-bad">${money(spent)}</b> · ${bank ? 'money in' : 'payments &amp; refunds'} <b class="txt-good">${money(credits)}</b>${skipped ? ` · <span class="txt-warn">${skipped} row${skipped === 1 ? '' : 's'} skipped</span>` : ''}` : '<span class="txt-bad">No transactions read with this mapping.</span>'}</div>
+    ${txns.length ? `<div class="lm-table-wrap"><table class="lm-table cm-preview"><thead><tr><th>Date</th><th>Description</th><th>Merchant</th><th>${bank ? 'Bill' : 'Category'}</th><th>Amount</th></tr></thead>
+      <tbody>${txns.slice(0, 8).map(t => { const c = CM_CAT[cmCatOf(t)], b = bank && t.amt > 0 ? state.bills.find(x => billTextMatch(x, t.desc)) : null;
+        return `<tr><td>${fmtD(parseYMD(t.d), { day: 'numeric', month: 'short', year: '2-digit' })}</td><td class="cm-desc">${esc(t.desc)}</td><td>${esc(cmMerchant(t.desc))}</td><td>${bank ? (b ? `<span class="cm-cat" style="--c:${catOf(b).color}">${esc(b.icon || '🧾')} ${esc(b.name)}</span>` : '<small class="muted">—</small>') : `<span class="cm-cat" style="--c:${c.color}">${c.icon} ${c.name}</span>`}</td><td class="num ${t.amt < 0 ? 'txt-good' : ''}">${money(t.amt)}</td></tr>`; }).join('')}</tbody></table></div>
       ${txns.length > 8 ? `<small class="muted">…and ${txns.length - 8} more</small>` : ''}` : ''}
     <div class="cm-imp-actions"><button type="button" class="btn ghost sm" data-cm-cancel>Cancel</button><button type="button" class="btn primary sm" data-cm-commit${txns.length ? '' : ' disabled'}>Import &amp; analyse</button></div>
   </div>`;
@@ -2122,38 +2150,21 @@ function wireCardManager() {
     else if (d.cm === 'minPct') { U.minPct = +e.target.value || 2; renderCardManager(); }
     else if (d.lmRate) { const l = state.cards.find(x => x.id === U.sel); if (l) setRateChange(l, d.lmRate, parseFloat(e.target.value)); }
     else if (d.cmA && d.cmA !== 'q') { U[d.cmA] = e.target.value; U.show = 60; if (d.cmA === 'aCard') U.aPeriod = 'latest'; U.fresh = null; refreshAnalysis(); }
-    else if (d.cmMap) { U.imp.cols[d.cmMap] = +e.target.value; renderCmImport(); }
-    else if (d.cmImp === 'amode') {
-      const c = U.imp.cols;
-      if (e.target.value === 'two') { c.amt = -1; c.debit = c.debit >= 0 ? c.debit : 0; c.credit = c.credit >= 0 ? c.credit : -1; }
-      else { c.amt = c.debit >= 0 ? c.debit : 0; c.debit = c.credit = -1; }
-      renderCmImport();
-    } else if (d.cmImp) { U.imp[d.cmImp] = e.target.value; renderCmImport(); }
     else if (d.cmRecat) {
       state.settings.merchantCats = { ...(state.settings.merchantCats || {}), [d.cmRecat]: e.target.value };
       persist(() => Store.saveSettings(state.settings));
       refreshAnalysis();
       toast('Category updated for that merchant');
-    } else if (e.target.id === 'cmFile') { cmLoadFile(e.target.files[0]); e.target.value = ''; }
-  });
-  root.addEventListener('dragover', e => { if (!on() || !e.dataTransfer?.types?.includes('Files')) return; e.preventDefault(); $('#cmDrop')?.classList.add('over'); });
-  root.addEventListener('dragleave', e => { if (on() && !root.contains(e.relatedTarget)) $('#cmDrop')?.classList.remove('over'); });
-  root.addEventListener('drop', e => {
-    if (!on() || !e.dataTransfer?.files?.length) return;
-    e.preventDefault(); $('#cmDrop')?.classList.remove('over');
-    cmLoadFile(e.dataTransfer.files[0]);
-  });
-  root.addEventListener('keydown', e => {
-    if (on() && e.key === 'Enter' && e.target.matches('.cm-drop')) e.target.click();
+      logActivity('🏷️', `Merchant "${d.cmRecat}" now categorised as ${CM_CAT[e.target.value]?.name || e.target.value}`, '#/cards');
+    }
   });
   root.addEventListener('click', e => {
     if (!on()) return;
     const U = cmUi(), l = () => state.cards.find(x => x.id === U.sel);
-    const b = e.target.closest('[data-cm-upload],[data-cm-sel],[data-lm-edit],[data-cm-mode],[data-cm-reset],[data-cm-usespend],[data-cm-term],[data-lm-rmrate],[data-lm-addrate],[data-lm-years],[data-lm-csv],[data-cm-commit],[data-cm-cancel],[data-cm-cat],[data-cm-more],[data-cm-view],[data-cm-delstmt],[data-cm-fresh]');
+    const b = e.target.closest('[data-cm-sel],[data-lm-edit],[data-cm-mode],[data-cm-reset],[data-cm-usespend],[data-cm-term],[data-lm-rmrate],[data-lm-addrate],[data-lm-years],[data-lm-csv],[data-cm-cat],[data-cm-more],[data-cm-view],[data-cm-delstmt],[data-cm-fresh]');
     if (!b) return;
     const d = b.dataset;
-    if ('cmUpload' in d) $('#cmFile').click();
-    else if (d.cmSel) {
+    if (d.cmSel) {
       if (U.sel === d.cmSel) return;
       U.sel = d.cmSel;
       $$('[data-cm-sel]').forEach(x => x.classList.toggle(x.tagName === 'TR' ? 'sel' : 'active', x.dataset.cmSel === U.sel));
@@ -2172,8 +2183,6 @@ function wireCardManager() {
       if (x) setRateChange(x, iso, r);
     } else if (d.lmYears) $$('#lmSched details').forEach(x => (d.lmYears === 'open' ? x.setAttribute('open', '') : x.removeAttribute('open')));
     else if ('lmCsv' in d) lmCsv();
-    else if ('cmCommit' in d) cmCommitImport();
-    else if ('cmCancel' in d) { U.imp = null; renderCmImport(); }
     else if (d.cmCat) { U.qCat = U.qCat === d.cmCat ? '' : d.cmCat; U.show = 60; renderCmAnalysis(); $('.cm-tx-h')?.scrollIntoView({ behavior: 'smooth', block: 'start' }); }
     else if ('cmMore' in d) { U.show += 100; renderCmAnalysis(); }
     else if (d.cmView) { const s = state.statements.find(x => x.id === d.cmView); U.aCard = s?.cardId || 'none'; U.aPeriod = 'stmt:' + d.cmView; U.fresh = null; renderCmAnalysis(); $('#cmAnalysis').scrollIntoView({ behavior: 'smooth', block: 'start' }); }
@@ -2224,15 +2233,1063 @@ function demoStatements(cardId, other) {
   return stmts;
 }
 
+/* ------------------------------------------------------------------ */
+/* Bill Manager: schedule, savings plans, bank statement matching      */
+/* ------------------------------------------------------------------ */
+const bmUi = () => (ui.bm ||= { sel: null, rise: 0, cat: 'all', aAcct: 'all', imp: null, fresh: null });
+const impUi = () => (ui.page === 'bills' ? bmUi() : cmUi());     // the CSV importer serves both managers
+const billMonthly = b => nodeNeed('bill', b);
+const catColor = id => (state.categories.find(c => c.id === id) || UNCAT).color;
+// every due date of a bill between two dates (null when the bill has no schedule)
+function billDatesBetween(b, from, to) {
+  const out = [];
+  for (let d = new Date(from.getFullYear(), from.getMonth(), 1); d <= to; d = new Date(d.getFullYear(), d.getMonth() + 1, 1)) {
+    const occ = occurrencesIn(b, d.getFullYear(), d.getMonth());
+    if (occ === null) return null;
+    out.push(...occ.filter(x => x >= from && x <= to));
+  }
+  return out;
+}
+const billNext = (b, from = todayDate()) => { const r = billDatesBetween(b, from, addDays(from, 800)); return r ? r[0] || null : null; };
+// a copy whose "next due date" anchor is moved back by whole cycles, so past due dates can be listed
+function billPast(b, from) {
+  const a = parseYMD(b.firstDue), per = freqOf(b.frequency).perYear;
+  if (!a || !per || a <= from) return b;
+  const stepDays = per >= 365 ? 1 : per === 52 ? 7 : per === 26 ? 14 : per > 24 ? Math.round(365 / per) : 0;
+  let na;
+  if (stepDays) na = addDays(a, -Math.ceil(dayDiff(from, a) / stepDays) * stepDays);
+  else if (per === 24) na = new Date(from.getFullYear(), from.getMonth() - 1, a.getDate());
+  else {
+    const step = Math.max(1, Math.round(12 / per)), mb = (a.getFullYear() - from.getFullYear()) * 12 + a.getMonth() - from.getMonth() + 1;
+    na = new Date(a.getFullYear(), a.getMonth() - Math.ceil(mb / step) * step, a.getDate());
+  }
+  return { ...b, firstDue: isoDate(na) };
+}
+function billProjection(bills, months, rise, keyOf = b => catOf(b).id) {
+  const t = todayDate(), k = 1 + (+rise || 0) / 100, out = [];
+  for (let i = 0; i < months; i++) {
+    const d = new Date(t.getFullYear(), t.getMonth() + i, 1), row = { date: d, total: 0, byCat: new Map(), items: [] };
+    for (const b of bills) {
+      const occ = occurrencesIn(b, d.getFullYear(), d.getMonth());
+      const v = (occ === null ? billMonthly(b) : occ.length * (+b.amount || 0)) * k;
+      if (!v) continue;
+      const c = keyOf(b);
+      row.byCat.set(c, (row.byCat.get(c) || 0) + v); row.total += v; row.items.push({ b, v, n: occ ? occ.length : null });
+    }
+    row.items.sort((p, q) => q.v - p.v);
+    out.push(row);
+  }
+  return out;
+}
+// bills due less often than monthly: what to put aside each fortnight
+function billSinking() {
+  const t = todayDate();
+  return state.bills.map(b => {
+    const p = freqOf(b.frequency).perYear;
+    if (!(p > 0 && p < 12 && +b.amount > 0)) return null;
+    const next = billNext(b), cycle = 365 / p, days = next ? dayDiff(t, next) : null;
+    return { b, p, next, days, perFn: +b.amount * p / 26,
+      saved: next ? Math.max(0, Math.min(+b.amount, +b.amount * (1 - days / cycle))) : null,
+      catchUp: next ? +b.amount / Math.max(1, Math.ceil(days / FN_DAYS)) : null };
+  }).filter(Boolean).sort((p, q) => (p.next || Infinity) - (q.next || Infinity));
+}
+
+/* ---- bank statements: find bill payments ---- */
+function bankTxns() {
+  const seen = new Map(), out = [];
+  const stmts = [...(state.bankStatements || [])].sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  for (const s of stmts) {
+    const local = new Map();
+    for (const t of s.txns || []) {
+      const k = `${s.accountId}|${t.d}|${(+t.amt).toFixed(2)}|${t.desc}`;
+      const c = (local.get(k) || 0) + 1; local.set(k, c);
+      if (c <= (seen.get(k) || 0)) continue;
+      seen.set(k, c);
+      const date = parseYMD(t.d); if (!date) continue;
+      const x = { ...t, amt: +t.amt, date, acct: s.accountId || '', stmt: s.id, merchant: cmMerchant(t.desc), key: cmKey(t.desc) };
+      x.cat = cmAutoCat(x);
+      out.push(x);
+    }
+  }
+  return out.sort((a, b) => a.date - b.date);
+}
+const BM_STOP = new Set(['bill', 'bills', 'plan', 'the', 'and', 'for', 'home', 'fee', 'fees', 'payment', 'monthly', 'service', 'services', 'account', 'my', 'new']);
+function billKeys(b) {
+  const custom = String(b.matchText || '').split(',').map(s => s.trim().toLowerCase()).filter(s => s.length >= 3);
+  if (custom.length) return { custom: true, list: custom };
+  return { custom: false, list: String(b.name || '').toLowerCase().split(/[^a-z0-9]+/).filter(w => w.length >= 3 && !BM_STOP.has(w)) };
+}
+const billTextMatch = (b, desc) => { const k = billKeys(b), d = desc.toLowerCase(); return k.list.length > 0 && (k.custom ? k.list.some(x => d.includes(x)) : k.list.every(x => d.includes(x))); };
+// each outgoing payment goes to at most one bill: by statement text first, then by amount near a due date
+function billMatch(tx) {
+  const byBill = new Map(state.bills.map(b => [b.id, []])), used = new Set();
+  for (const t of tx) {
+    if (t.amt <= 0) continue;
+    const b = state.bills.find(x => billTextMatch(x, t.desc));
+    if (b) { byBill.get(b.id).push({ t, how: 'text' }); used.add(t); }
+  }
+  for (const b of state.bills) {
+    if (byBill.get(b.id).length || !(+b.amount > 0)) continue;
+    for (const t of tx) {
+      if (used.has(t) || t.amt <= 0 || Math.abs(t.amt - b.amount) > Math.max(0.5, b.amount * 0.03)) continue;
+      const exp = billDatesBetween(billPast(b, addDays(t.date, -40)), addDays(t.date, -4), addDays(t.date, 4));
+      if (exp && exp.length) { byBill.get(b.id).push({ t, how: 'amount' }); used.add(t); }
+    }
+  }
+  return { byBill, used };
+}
+const NOT_A_BILL = /loan|mortgage|repayment|credit card|card payment|transfer|payroll|salary|wages|refund|atm|cash withdrawal/i;
+function billAnalysis(acct) {
+  const tx = bankTxns().filter(t => acct === 'all' || (t.acct || 'none') === acct);
+  if (!tx.length) return null;
+  const from = tx[0].date, to = tx[tx.length - 1].date;
+  const { byBill, used } = billMatch(tx);
+  const accts = new Set(tx.map(t => t.acct));
+  const rows = state.bills.map(b => {
+    const paid = byBill.get(b.id).sort((p, q) => p.t.date - q.t.date);
+    const exp = billDatesBetween(billPast(b, from), from, addDays(to, -2));
+    const fromHere = paid.length || (b.autopay && accts.has(b.autopayFrom));
+    const last = paid[paid.length - 1]?.t, first = paid[0]?.t, amts = paid.map(p => p.t.amt);
+    // due dates before the first payment found don't count: the bill may be new
+    const missed = fromHere && exp ? exp.filter(d => (!first || d >= addDays(first.date, -6)) && !paid.some(p => Math.abs(dayDiff(d, p.t.date)) <= 6)) : [];
+    // amounts that swing a lot (groceries, fuel) are compared on their average, not the last payment
+    const variable = amts.length >= 3 && (Math.max(...amts) - Math.min(...amts)) / median(amts) > 0.35;
+    const ref = last ? (variable ? sumAmt(paid.map(p => p.t)) / amts.length : last.amt) : null;
+    const change = ref != null && +b.amount ? (ref - b.amount) / b.amount * 100 : null;
+    return { b, paid, exp, missed, last, first, change, how: paid[0]?.how, variable, ref,
+      changed: change != null && Math.abs(change) >= (variable ? 10 : 3) && Math.abs(ref - b.amount) >= 1,
+      rising: paid.length >= 3 && last.amt > first.amt * 1.05 };
+  });
+  const rest = tx.filter(t => !used.has(t) && t.amt > 0 && !NOT_A_BILL.test(t.desc));
+  const untracked = cmRecurring(rest).filter(r => !['groceries', 'dining', 'transport', 'shopping'].includes(r.cat));
+  return { tx, from, to, rows, untracked, out: tx.filter(t => t.amt > 0).reduce((s, t) => s + t.amt, 0), paidBills: [...used].reduce((s, t) => s + t.amt, 0) };
+}
+function bmCommitImport() {
+  const U = bmUi(), imp = U.imp; if (!imp) return;
+  const { txns, skipped } = cmBuild(imp);
+  if (!txns.length) return toast('No transactions could be read. Check the column mapping.', 'error');
+  const before = bankTxns().length;
+  const doc = { id: uid(), accountId: imp.cardId || '', file: imp.file, uploadedAt: new Date().toISOString(), createdAt: Date.now(), from: txns[0].d, to: txns[txns.length - 1].d, txns };
+  state.bankStatements.push(doc);
+  persist(() => Store.put('bankStatements', doc));
+  const added = bankTxns().length - before;
+  U.imp = null; U.aAcct = doc.accountId || 'none';
+  U.fresh = { id: doc.id, added, dup: txns.length - added, skipped };
+  logActivity('🏦', `Imported bank statement "${imp.file}" (${txns.length} transactions)`, '#/bills');
+  renderBillManager();
+  $('#bmAnalysis')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  toast(`Imported ${txns.length} transactions from ${imp.file}`);
+}
+function bmDeleteStatement(id) {
+  const s = state.bankStatements.find(x => x.id === id); if (!s) return;
+  if (!confirm(`Delete the bank statement "${s.file}" (${s.txns.length} transactions)? This can't be undone.`)) return;
+  state.bankStatements = state.bankStatements.filter(x => x.id !== id);
+  persist(() => Store.remove('bankStatements', id));
+  if (bmUi().fresh?.id === id) bmUi().fresh = null;
+  logActivity('🗑️', `Deleted bank statement "${s.file}"`, '#/bills');
+  renderBillManager();
+  toast('Statement deleted');
+}
+const BM_FREQ = { Weekly: 'weekly', Fortnightly: 'biweekly', Monthly: 'monthly', Quarterly: 'quarterly', Yearly: 'annual' };
+
+/* ---- charts ---- */
+function drawBillMonths(el, rows, keyColor = catColor, itemColor = b => catOf(b).color) {
+  const cats = [...new Set(rows.flatMap(r => [...r.byCat.keys()]))];
+  const data = rows.map(r => { const o = { date: r.date, total: r.total, items: r.items }; for (const c of cats) o[c] = r.byCat.get(c) || 0; return o; });
+  const f = chartFrame(el, 250);
+  const x = d3.scaleBand().domain(data.map(d => +d.date)).range([f.m.l, f.W - f.m.r]).padding(0.2);
+  const y = d3.scaleLinear().domain([0, d3.max(data, d => d.total) || 1]).nice().range([f.H - f.m.b, f.m.t]);
+  chartAxes(f, x, y, null, v => fmtD(new Date(v), { month: 'short' }));
+  f.svg.append('g').selectAll('g').data(d3.stack().keys(cats)(data)).join('g').attr('fill', d => keyColor(d.key))
+    .selectAll('rect').data(d => d).join('rect').attr('x', d => x(+d.data.date)).attr('width', x.bandwidth())
+    .attr('y', d => y(d[1])).attr('height', d => Math.max(0, y(d[0]) - y(d[1])));
+  const avg = d3.mean(data, d => d.total) || 0;
+  f.svg.append('line').attr('class', 'bm-avg').attr('x1', f.m.l).attr('x2', f.W - f.m.r).attr('y1', y(avg)).attr('y2', y(avg));
+  f.svg.append('text').attr('class', 'bm-avg-t').attr('x', f.W - f.m.r).attr('y', y(avg) - 5).attr('text-anchor', 'end').text(`average ${money(avg, true)}`);
+  chartHover(el, f, d => x(+d.date) + x.bandwidth() / 2, data, d => `<div class="lm-tip-h">${fmtD(d.date, { month: 'long', year: 'numeric' })}</div>`
+    + d.items.slice(0, 7).map(it => tipRow(itemColor(it.b), esc(it.b.name) + (it.n > 1 ? ` ×${it.n}` : ''), money(it.v))).join('')
+    + (d.items.length > 7 ? `<div class="tt-sub">+ ${d.items.length - 7} more</div>` : '')
+    + `<div class="lm-tip-row total"><span>Total</span><b>${money(d.total)}</b></div>`,
+    mx => Math.max(0, Math.min(data.length - 1, Math.floor((mx - f.m.l) / (f.iw / data.length)))));
+}
+function drawBillDonut(el, items, total, sub = 'a month') {
+  el.innerHTML = '';
+  const S = 200, R = S / 2, svg = d3.select(el).append('svg').attr('viewBox', `0 0 ${S} ${S}`).attr('width', S).attr('height', S);
+  const g = svg.append('g').attr('transform', `translate(${R},${R})`);
+  const arc = d3.arc().innerRadius(R * 0.62).outerRadius(R - 4).padAngle(0.012).cornerRadius(3);
+  const v = svg.append('text').attr('class', 'cm-donut-v').attr('x', R).attr('y', R - 2).attr('text-anchor', 'middle').text(money(total, true));
+  const s = svg.append('text').attr('class', 'cm-donut-s').attr('x', R).attr('y', R + 16).attr('text-anchor', 'middle').text(sub);
+  g.selectAll('path').data(d3.pie().sort(null).value(d => d.total)(items)).join('path').attr('d', arc).attr('fill', d => d.data.color).attr('class', 'cm-slice')
+    .on('pointerenter', (ev, d) => { v.text(money(d.data.total, true)); s.text(`${d.data.name} · ${(d.data.total / total * 100).toFixed(0)}%`); })
+    .on('pointerleave', () => { v.text(money(total, true)); s.text(sub); });
+}
+function drawBillHistory(el, b, paid) {
+  const data = paid.map(p => ({ date: p.t.date, amt: p.t.amt, desc: p.t.desc }));
+  const f = chartFrame(el, 200);
+  const x = d3.scaleBand().domain(data.map((d, i) => i)).range([f.m.l, f.W - f.m.r]).padding(0.3);
+  const y = d3.scaleLinear().domain([0, Math.max(d3.max(data, d => d.amt) || 0, +b.amount || 0) * 1.1 || 1]).nice().range([f.H - f.m.b, f.m.t]);
+  const every = Math.ceil(data.length / Math.max(2, Math.floor(f.iw / 60)));
+  chartAxes(f, x, y, null, (v, i) => (i % every ? '' : fmtD(data[v].date, { day: 'numeric', month: 'short' })));
+  f.svg.append('g').selectAll('rect').data(data).join('rect').attr('class', d => 'bm-pay' + (d.amt > b.amount * 1.03 ? ' up' : d.amt < b.amount * 0.97 ? ' down' : ''))
+    .attr('x', (d, i) => x(i)).attr('width', x.bandwidth()).attr('y', d => y(d.amt)).attr('height', d => y(0) - y(d.amt)).attr('rx', 3);
+  if (+b.amount) {
+    f.svg.append('line').attr('class', 'bm-avg').attr('x1', f.m.l).attr('x2', f.W - f.m.r).attr('y1', y(b.amount)).attr('y2', y(b.amount));
+    f.svg.append('text').attr('class', 'bm-avg-t').attr('x', f.W - f.m.r).attr('y', y(b.amount) - 5).attr('text-anchor', 'end').text(`recorded ${money(b.amount)}`);
+  }
+  chartHover(el, f, d => x(data.indexOf(d)) + x.bandwidth() / 2, data, d => `<div class="lm-tip-h">${fmtD(d.date)}</div>${tipRow('var(--accent)', 'Paid', money(d.amt))}<div class="tt-sub">${esc(d.desc)}</div>`,
+    mx => Math.max(0, Math.min(data.length - 1, Math.floor((mx - f.m.l) / (f.iw / data.length)))));
+}
+
+/* ---- page ---- */
+function renderBillManager() {
+  const el = $('#tools'); if (!el || !state) return;
+  state.bankStatements ||= [];
+  const U = bmUi(), bills = state.bills, t = todayDate(), M = metrics();
+  if (!bills.find(b => b.id === U.sel)) U.sel = bills[0]?.id || null;
+  const monthly = bills.reduce((s, b) => s + billMonthly(b), 0);
+  const { rows: monthRows } = upcomingFor(t.getFullYear(), t.getMonth());
+  const billRows = monthRows.filter(r => r.kind === 'bill');
+  const thisMonth = billRows.reduce((s, r) => s + r.amount, 0), stillDue = billRows.filter(r => r.date >= t).reduce((s, r) => s + r.amount, 0);
+  const nexts = bills.map(b => ({ b, d: billNext(b) })).filter(x => x.d).sort((p, q) => p.d - q.d);
+  const auto = bills.filter(b => b.autopay), manual = bills.length - auto.length;
+  const funded = bills.reduce((s, b) => { const c = coverage('bill', b, M); return s + Math.min(c.funded, c.need); }, 0);
+  const proj = billProjection(bills, 12, U.rise);
+  const yearProj = proj.reduce((s, r) => s + r.total, 0);
+  const peak = [...proj].sort((p, q) => q.total - p.total)[0];
+  const cats = [...bills.reduce((m, b) => { const c = catOf(b), o = m.get(c.id) || { id: c.id, name: c.name, icon: c.icon, color: c.color, total: 0, n: 0 }; o.total += billMonthly(b); o.n++; return m.set(c.id, o); }, new Map()).values()].filter(c => c.total > 0).sort((p, q) => q.total - p.total);
+  const sink = billSinking();
+  const usedCats = [...new Set(bills.map(b => catOf(b).id))];
+  const list = nexts.map(x => x.b).concat(bills.filter(b => !nexts.some(x => x.b === b))).filter(b => U.cat === 'all' || catOf(b).id === U.cat);
+
+  el.innerHTML = `<div class="lm cm bm">
+    <header class="lm-head">
+      <div><h2>🧾 Bill Manager</h2>
+      <p>Every bill from Master Data: what it costs per month and per year, when each one is due, how much to set aside for the big ones, and whether it's on autopay and funded by a flow. Upload a CSV from your bank account to check bills were paid, catch price rises and find recurring charges you aren't tracking yet.</p></div>
+      <div class="cm-head-actions"><button type="button" class="btn primary sm" data-cm-upload>⤒ Upload bank statement</button><a class="btn ghost sm" href="#/master/bills">✎ Add or edit bills</a></div>
+    </header>
+    <input type="file" id="cmFile" accept=".csv,.tsv,.txt,text/csv" hidden>
+    ${bills.length ? `<section class="lm-kpis">
+      ${kpi('Bills per month', money(monthly), `${bills.length} bill${bills.length === 1 ? '' : 's'} · monthly equivalent`)}
+      ${kpi('Bills per year', money(monthly * 12), U.rise ? `${money(yearProj, true)} over the next 12 months with +${U.rise}% prices` : `${money(yearProj, true)} due over the next 12 months`, 'warn')}
+      ${kpi(`Due in ${fmtD(t, { month: 'long' })}`, money(thisMonth), `${money(stillDue, true)} still to pay · ${billRows.filter(r => r.date >= t).length} bills`)}
+      ${nexts[0] ? kpi('Next bill', esc(nexts[0].b.name), `${money(nexts[0].b.amount)} · ${fmtD(nexts[0].d, { weekday: 'short', day: 'numeric', month: 'short' })} (${relDay(dayDiff(t, nexts[0].d)).toLowerCase()})`) : ''}
+      ${kpi('On autopay', `${auto.length} of ${bills.length}`, manual ? `${manual} you pay yourself` : 'all automatic', manual ? 'warn' : 'good')}
+      ${kpi('Funded by flows', monthly ? fmtPct(funded / monthly * 100, 0) : '—', monthly - funded > 0.5 ? `${money(monthly - funded, true)}/mo not covered` : 'fully covered', monthly - funded > 0.5 ? 'bad' : 'good')}
+    </section>
+    <div class="lm-grid2">
+      <section class="card lm-card"><div class="lm-card-h"><h3>Next 12 months</h3>
+        <label class="bm-rise">Price rise <input type="range" data-bm="rise" min="0" max="20" step="1" value="${U.rise}"><b id="bmRiseOut">+${U.rise}%</b></label></div>
+        <div class="lm-chart" id="bmMonths"></div>
+        <p class="form-note">${peak ? `Biggest month: <b>${fmtD(peak.date, { month: 'long' })}</b> at ${money(peak.total)}, ${money(peak.total - yearProj / 12, true)} above average.` : ''} Hover a month to see its bills.</p></section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>By category</h3><small class="muted">monthly equivalent</small></div>
+        <div class="cm-donut-wrap"><div class="cm-donut bm-donut" id="bmDonut"></div>
+        <div class="lm-table-wrap cm-cat-table"><table class="lm-table"><thead><tr><th>Category</th><th>Per month</th><th>Per year</th><th>Share</th></tr></thead><tbody>
+          ${cats.map(c => `<tr data-bm-cat="${c.id}" tabindex="0" class="${U.cat === c.id ? 'sel' : ''}" title="Show these bills"><td><span class="cm-sw" style="background:${c.color}"></span>${c.icon} ${esc(c.name)} <small>${c.n}</small></td>
+            <td class="num">${money(c.total)}</td><td class="num">${money(c.total * 12, true)}</td><td class="num">${(c.total / monthly * 100).toFixed(0)}%</td></tr>`).join('')}
+        </tbody></table></div></div></section>
+    </div>
+    ${sink.length ? `<section class="card lm-card"><div class="lm-card-h"><h3>Savings plan for bills that aren't monthly</h3><small class="muted">set aside a little every fortnight</small></div>
+      <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Bill</th><th>Amount</th><th>Every</th><th>Next due</th><th>Per fortnight</th><th>Should have saved</th><th>If starting today</th></tr></thead><tbody>
+        ${sink.map(s => `<tr data-bm-sel="${s.b.id}" tabindex="0"><td><span class="lm-name">${esc(s.b.icon || '🧾')} ${esc(s.b.name)}</span><small>${esc(catOf(s.b).name)}</small></td>
+          <td class="num">${money(s.b.amount)}</td><td>${esc(freqLabel(s.b.frequency))}</td>
+          <td>${s.next ? `${fmtD(s.next, { day: 'numeric', month: 'short', year: 'numeric' })}<small>${relDay(s.days).toLowerCase()}</small>` : '<small class="muted">set a next due date</small>'}</td>
+          <td class="num"><b>${money(s.perFn)}</b></td><td class="num">${s.saved == null ? '—' : money(s.saved)}</td><td class="num ${s.catchUp > s.perFn * 1.5 ? 'txt-warn' : ''}">${s.catchUp == null ? '—' : money(s.catchUp) + '/fn'}</td></tr>`).join('')}
+        <tr class="cm-total"><td colspan="4">Total to set aside</td><td class="num"><b>${money(sink.reduce((s, x) => s + x.perFn, 0))}</b></td><td class="num">${money(sink.reduce((s, x) => s + (x.saved || 0), 0))}</td><td></td></tr>
+      </tbody></table></div>
+      <p class="form-note">"Should have saved" is how much of the next bill you'd have put aside by now at an even pace. "If starting today" is what each fortnight needs to be if nothing is saved yet.</p></section>` : ''}
+    <section class="card lm-card"><div class="lm-card-h"><h3>Bills at a glance</h3><small class="muted">Sorted by next due date. Click a bill for its details</small></div>
+      <div class="chips">${[{ id: 'all', name: 'All', icon: '' }, ...usedCats.map(id => state.categories.find(c => c.id === id) || UNCAT)].map(c =>
+        `<button type="button" class="chip${U.cat === c.id ? ' active' : ''}" data-bm-cat="${c.id}"${c.color ? ` style="--c:${c.color}"` : ''}>${c.icon ? c.icon + ' ' : ''}${esc(c.name)}</button>`).join('')}</div>
+      <div class="lm-table-wrap"><table class="lm-table lm-glance"><thead><tr><th>Bill</th><th>Amount</th><th>Per month</th><th>Per year</th><th>Next due</th><th>Payment</th><th>Funded</th></tr></thead><tbody>
+        ${list.map(b => { const n = billNext(b), c = coverage('bill', b, M), f = autoFrom(b);
+          return `<tr class="${b.id === U.sel ? 'sel' : ''}" data-bm-sel="${b.id}" tabindex="0">
+          <td><span class="lm-name">${esc(b.icon || '🧾')} ${esc(b.name)}</span><small><span class="cm-sw" style="background:${catOf(b).color}"></span>${esc(catOf(b).name)}</small></td>
+          <td class="num">${money(b.amount)}<small>${esc(freqLabel(b.frequency))}</small></td><td class="num">${money(billMonthly(b))}</td><td class="num">${money(billMonthly(b) * 12, true)}</td>
+          <td>${n ? `${fmtD(n, { weekday: 'short', day: 'numeric', month: 'short' })}<small>${relDay(dayDiff(t, n)).toLowerCase()}</small>` : '<small class="muted">no schedule</small>'}</td>
+          <td>${b.autopay ? `<span class="up-pay auto">⟳ Autopay</span><small>${f ? 'from ' + esc(f.name) : 'account not set'}</small>` : '<span class="up-pay manual">✋ Manual</span>'}</td>
+          <td><div class="lm-share bm-fund ${statusClass('bill', c.frac)}"><i style="width:${Math.min(100, c.frac * 100).toFixed(0)}%"></i></div><small>${c.need ? (c.frac * 100).toFixed(0) + '%' : '—'}</small></td></tr>`; }).join('')}
+      </tbody></table></div></section>
+    <section class="card lm-card lm-detail" id="bmDetail"><div id="bmResults"></div></section>` : `<div class="tool-empty cm-empty"><div class="tool-ico">🧾</div><h2>No bills yet</h2>
+      <p>Add your bills in Master Data → <b>Bills</b> (amount, frequency, due day, category and autopay) to see their schedule and costs. You can still upload a bank statement below to find recurring charges.</p>
+      <a class="btn primary" href="#/master/bills">＋ Add a bill</a></div>`}
+    <section class="card lm-card cm-analysis" id="bmAnalysis">
+      <div class="lm-card-h"><h3>🏦 Bank statement check</h3><small class="muted">${state.bankStatements.length ? `${state.bankStatements.length} statement${state.bankStatements.length === 1 ? '' : 's'}` : 'match bill payments from a CSV'}</small></div>
+      <div class="cm-drop" id="cmDrop" data-cm-upload tabindex="0" role="button">
+        <span class="cm-drop-ico">⤒</span>
+        <div><b>Drop a bank account CSV here</b> or click to choose a file<small>Export transactions from the account your bills come out of. Payments are matched to bills by name (or the "statement text" set on a bill), or by amount near the due date.</small></div>
+      </div>
+      <div id="cmImport"></div>
+      <div id="bmAnalysisBody"></div>
+    </section>
+  </div>`;
+  if (bills.length) {
+    drawBillMonths($('#bmMonths'), proj);
+    if (cats.length) drawBillDonut($('#bmDonut'), cats, monthly);
+    renderBmDetail();
+  }
+  renderCmImport();
+  renderBmAnalysis();
+}
+function renderBmDetail() {
+  const box = $('#bmResults'); if (!box) return;
+  const U = bmUi(), b = state.bills.find(x => x.id === U.sel); if (!b) { box.innerHTML = ''; return; }
+  const t = todayDate(), M = metrics(), c = coverage('bill', b, M), f = autoFrom(b), n = billNext(b);
+  const sched = billDatesBetween(b, t, addDays(new Date(t.getFullYear() + 1, t.getMonth(), t.getDate()), -1));
+  const yearly = billMonthly(b) * 12, all = state.bills.reduce((s, x) => s + billMonthly(x), 0) * 12;
+  const per = freqOf(b.frequency).perYear, sink = per > 0 && per < 12 ? billSinking().find(s => s.b === b) : null;
+  const A = state.bankStatements.length ? billAnalysis('all') : null, row = A?.rows.find(r => r.b === b);
+  const flows = state.flows.filter(x => x.to === b.id);
+  box.innerHTML = `
+    <div class="bm-detail-h"><h3>${esc(b.icon || '🧾')} ${esc(b.name)} <span class="pill" style="--c:${catOf(b).color}">${catOf(b).icon} ${esc(catOf(b).name)}</span></h3>
+      <button type="button" class="btn ghost sm" data-bm-edit="${b.id}">✎ Edit bill</button></div>
+    <section class="lm-kpis small">
+      ${kpi('Amount', money(b.amount), esc(freqLabel(b.frequency)))}
+      ${kpi('Per year', money(yearly), all ? `${(yearly / all * 100).toFixed(1)}% of all bills` : '', 'warn')}
+      ${kpi('Next due', n ? fmtD(n, { day: 'numeric', month: 'short', year: 'numeric' }) : '—', n ? relDay(dayDiff(t, n)) : 'add a due day or next due date')}
+      ${kpi('Payment', b.autopay ? '⟳ Autopay' : '✋ Manual', b.autopay ? (f ? 'from ' + esc(f.name) : 'choose the account in Master Data') : 'remember to pay it yourself', b.autopay ? 'good' : 'warn')}
+      ${kpi('Funded by flows', c.need ? fmtPct(Math.min(1, c.frac) * 100, 0) : '—', flows.length ? flows.map(x => esc(findNode(x.from)?.item.name || '?')).join(', ') : 'no flow pays this bill', c.frac >= 0.995 ? 'good' : 'bad')}
+      ${row?.last ? kpi('Last paid', money(row.last.amt), `${fmtD(row.last.date)}${row.changed ? ` · ${row.variable ? 'average ' : ''}${row.change > 0 ? '+' : ''}${row.change.toFixed(0)}% vs recorded` : ''}`, row.changed ? (row.change > 0 ? 'bad' : 'good') : '') : ''}
+    </section>
+    <ul class="lm-insights">
+      ${sink ? `<li>Due ${esc(freqLabel(b.frequency)).toLowerCase()}, so set aside <b>${money(sink.perFn)} a fortnight</b>. ${sink.next ? `By now about <b>${money(sink.saved)}</b> should be saved for the ${fmtD(sink.next, { day: 'numeric', month: 'short' })} payment.` : ''}</li>` : ''}
+      <li>A <b>5% price rise</b> would add ${money(yearly * 0.05)} a year; 10% adds ${money(yearly * 0.1)}.</li>
+      ${c.need && c.frac < 0.995 ? `<li class="txt-bad">${money(c.need - c.funded)}/mo of this bill isn't covered by a flow. <button type="button" class="linkish" data-bm-fund="${b.id}">Fund it</button></li>` : ''}
+      ${b.autopay && !f ? `<li class="txt-warn">Autopay is on but the account it comes out of isn't recorded. <button type="button" class="linkish" data-bm-edit="${b.id}">Set it</button></li>` : ''}
+      ${row?.changed ? `<li class="${row.change > 0 ? 'txt-bad' : ''}">${row.variable ? 'Payments averaged' : 'The last payment was'} <b>${money(row.ref)}</b>, ${Math.abs(row.change).toFixed(0)}% ${row.change > 0 ? 'more' : 'less'} than the ${money(b.amount)} recorded. <button type="button" class="linkish" data-bm-setamt="${b.id}:${row.ref.toFixed(2)}">Update the bill to ${money(row.ref)}</button></li>` : ''}
+      ${row?.missed.length ? `<li class="txt-warn">No payment found near ${row.missed.map(d => fmtD(d, { day: 'numeric', month: 'short' })).join(', ')} in your bank statements.</li>` : ''}
+      ${A && row && !row.paid.length ? `<li class="muted">No payments for this bill were found in your bank statements. If it's paid from that account, add the text that appears on the statement in <b>Statement match text</b>.</li>` : ''}
+    </ul>
+    <div class="lm-grid2">
+      <div><h4>Due dates, next 12 months</h4>${sched === null ? '<p class="muted">This bill has no schedule. Add a due day or next due date.</p>' : `<div class="bm-dates">${sched.map(d => `<span class="bm-date${dayDiff(t, d) <= 7 ? ' soon' : ''}"><b>${fmtD(d, { day: 'numeric', month: 'short' })}</b><small>${money(b.amount)}</small></span>`).join('')}</div>
+        <p class="form-note">${sched.length} payment${sched.length === 1 ? '' : 's'} · ${money(sched.length * (+b.amount || 0))} in total</p>`}</div>
+      <div><h4>Payment history <small class="muted">from bank statements</small></h4>${row?.paid.length ? `<div class="lm-chart" id="bmHist"></div>` : '<p class="muted">Upload a bank statement below to see what was actually paid.</p>'}</div>
+    </div>`;
+  if (row?.paid.length) drawBillHistory($('#bmHist'), b, row.paid);
+}
+function renderBmAnalysis() {
+  const box = $('#bmAnalysisBody'); if (!box) return;
+  const U = bmUi();
+  if (!state.bankStatements.length) { box.innerHTML = '<p class="muted cm-note">No bank statements yet. Use <b>Load demo</b> to see a sample, or try <code>samples/sample_bank_statement.csv</code>.</p>'; return; }
+  const accts = [...new Set(state.bankStatements.map(s => s.accountId || 'none'))];
+  if (U.aAcct !== 'all' && !accts.includes(U.aAcct)) U.aAcct = 'all';
+  const A = billAnalysis(U.aAcct);
+  const acctName = id => (id && id !== 'none' ? state.inflows.find(i => i.id === id)?.name || 'Removed account' : 'Not linked');
+  const filters = `<div class="cm-filters"><label class="field"><span>Account</span><select data-bm-a="aAcct"><option value="all">All accounts</option>${accts.map(id => `<option value="${id}"${U.aAcct === id ? ' selected' : ''}>${esc(acctName(id))}</option>`).join('')}</select></label></div>`;
+  if (!A) { box.innerHTML = filters + '<p class="muted">No transactions for this account.</p>'; return; }
+  const fresh = U.fresh && state.bankStatements.find(s => s.id === U.fresh.id);
+  const found = A.rows.filter(r => r.paid.length), changed = A.rows.filter(r => r.changed), missed = A.rows.filter(r => r.missed.length);
+  const untrackedYear = A.untracked.reduce((s, r) => s + r.yearly, 0);
+  box.innerHTML = `${filters}
+    ${fresh ? `<div class="cm-fresh"><span>✅</span><div><b>${esc(fresh.file)} imported and checked.</b> ${U.fresh.added} new transaction${U.fresh.added === 1 ? '' : 's'}${U.fresh.dup ? `, ${U.fresh.dup} already imported (counted once)` : ''}${U.fresh.skipped ? `, ${U.fresh.skipped} unreadable row${U.fresh.skipped === 1 ? '' : 's'} skipped` : ''}.</div><button type="button" class="up-close" data-bm-fresh aria-label="Dismiss">✕</button></div>` : ''}
+    <div class="cm-period">${fmtD(A.from)} – ${fmtD(A.to)} · ${A.tx.length} transactions</div>
+    <section class="lm-kpis small">
+      ${kpi('Bills found', `${found.length} of ${state.bills.length}`, `${found.reduce((s, r) => s + r.paid.length, 0)} payments`)}
+      ${kpi('Paid to bills', money(A.paidBills), A.out ? `${(A.paidBills / A.out * 100).toFixed(0)}% of money out` : '')}
+      ${kpi('Price changes', String(changed.length), changed.length ? 'last payment differs from the bill' : 'all match', changed.length ? 'warn' : 'good')}
+      ${kpi('Possibly missed', String(missed.reduce((s, r) => s + r.missed.length, 0)), missed.length ? 'no payment near the due date' : 'none', missed.length ? 'bad' : 'good')}
+      ${kpi('Untracked recurring', String(A.untracked.length), A.untracked.length ? `${money(untrackedYear, true)} a year` : 'none found', A.untracked.length ? 'warn' : 'good')}
+    </section>
+    <ul class="lm-insights">
+      ${changed.map(r => `<li class="${r.change > 0 ? 'txt-bad' : ''}"><b>${esc(r.b.name)}</b>: ${r.variable ? `payments averaged ${money(r.ref)} over ${r.paid.length}` : `last paid ${money(r.ref)} on ${fmtD(r.last.date, { day: 'numeric', month: 'short' })}`}, ${r.change > 0 ? 'up' : 'down'} ${Math.abs(r.change).toFixed(0)}% on the ${money(r.b.amount)} recorded (${r.change > 0 ? '+' : '−'}${money(Math.abs(r.ref - r.b.amount) * freqOf(r.b.frequency).perYear, true)} a year). <button type="button" class="linkish" data-bm-setamt="${r.b.id}:${r.ref.toFixed(2)}">Update to ${money(r.ref)}</button></li>`).join('')}
+      ${missed.map(r => `<li class="txt-warn"><b>${esc(r.b.name)}</b>: no payment found near ${r.missed.map(d => fmtD(d, { day: 'numeric', month: 'short' })).join(', ')}.</li>`).join('')}
+      ${A.untracked.length ? `<li>${A.untracked.length} recurring charge${A.untracked.length === 1 ? " isn't" : "s aren't"} set up as bills, about <b>${money(untrackedYear, true)} a year</b>. Add them below so they're planned for.</li>` : ''}
+      ${!changed.length && !missed.length && !A.untracked.length ? '<li>Everything lines up: bills were paid on time at the amounts recorded.</li>' : ''}
+    </ul>
+    <h4>Bill payments</h4>
+    <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Bill</th><th>Matched by</th><th>Payments</th><th>Last paid</th><th>Last amount</th><th>vs recorded</th></tr></thead><tbody>
+      ${A.rows.filter(r => r.paid.length || r.missed.length).map(r => `<tr data-bm-sel="${r.b.id}" tabindex="0"><td><span class="lm-name">${esc(r.b.icon || '🧾')} ${esc(r.b.name)}</span><small>${esc(freqLabel(r.b.frequency))} · ${money(r.b.amount)}</small></td>
+        <td>${r.how === 'text' ? `statement text${billKeys(r.b).custom ? '' : ' (name)'}` : r.how === 'amount' ? 'amount &amp; date' : '—'}</td>
+        <td>${r.paid.length} paid${r.exp ? ` · ${r.exp.length} due` : ''}${r.missed.length ? ` <span class="txt-warn">· ${r.missed.length} missing</span>` : ''}</td>
+        <td>${r.last ? fmtD(r.last.date, { day: 'numeric', month: 'short', year: '2-digit' }) : '—'}</td><td class="num">${r.last ? money(r.last.amt) : '—'}</td>
+        <td class="num ${r.changed ? (r.change > 0 ? 'txt-bad' : 'txt-good') : 'muted'}" title="${r.variable ? 'Average payment compared with the recorded amount' : 'Last payment compared with the recorded amount'}">${r.change == null ? '—' : (r.change > 0 ? '+' : '') + r.change.toFixed(0) + '%'}${r.variable ? ' avg' : r.rising ? ' ↗' : ''}</td></tr>`).join('') || '<tr><td colspan="6" class="muted">No bill payments recognised yet.</td></tr>'}
+    </tbody></table></div>
+    <h4>Recurring charges not set up as bills</h4>
+    ${A.untracked.length ? `<div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Merchant</th><th>Every</th><th>Amount</th><th>Per year</th><th>Last</th><th></th></tr></thead><tbody>
+      ${A.untracked.map(r => `<tr><td><span class="lm-name">${esc(r.name)}</span><small>${r.n} charges</small></td><td>${r.cadence}</td><td class="num">${money(r.amt)}</td><td class="num"><b>${money(r.yearly)}</b></td>
+        <td>${fmtD(r.last, { day: 'numeric', month: 'short' })}</td>
+        <td class="bm-acts"><button type="button" class="btn primary sm" data-bm-add="${esc(r.key)}">＋ Add as bill</button>
+          <select data-bm-link="${esc(r.key)}" aria-label="Link ${esc(r.name)} to an existing bill"><option value="">Link to a bill…</option>${state.bills.map(b => `<option value="${b.id}">${esc(b.name)}</option>`).join('')}</select></td></tr>`).join('')}
+    </tbody></table></div>` : '<p class="muted cm-note">None found. A charge shows here once the same merchant takes a similar amount at a regular interval at least twice.</p>'}
+    <h4>Uploaded bank statements</h4>
+    <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>File</th><th>Account</th><th>Period</th><th>Transactions</th><th>Uploaded</th><th></th></tr></thead><tbody>
+      ${[...state.bankStatements].sort((a, b) => (b.to || '').localeCompare(a.to || '')).map(s => `<tr><td><span class="lm-name">📄 ${esc(s.file)}</span></td><td>${esc(acctName(s.accountId))}</td>
+        <td>${fmtD(parseYMD(s.from), { day: 'numeric', month: 'short' })} – ${fmtD(parseYMD(s.to), { day: 'numeric', month: 'short', year: 'numeric' })}</td><td class="num">${s.txns.length}</td>
+        <td>${s.uploadedAt ? fmtD(new Date(s.uploadedAt)) : '—'}</td><td><button type="button" class="btn ghost sm danger" data-bm-delstmt="${s.id}" aria-label="Delete statement ${esc(s.file)}">✕</button></td></tr>`).join('')}
+    </tbody></table></div>`;
+  ui.bmUntracked = A.untracked;
+}
+// wiring shared by both managers' CSV importers, plus the Bill Manager's own controls
+function wireImporters() {
+  const root = $('#tools'), on = () => ui.page === 'cards' || ui.page === 'bills';
+  root.addEventListener('change', e => {
+    if (!on()) return;
+    const U = impUi(), d = e.target.dataset;
+    if (d.cmMap) { U.imp.cols[d.cmMap] = +e.target.value; renderCmImport(); }
+    else if (d.cmImp === 'amode') {
+      const c = U.imp.cols;
+      if (e.target.value === 'two') { c.amt = -1; c.debit = c.debit >= 0 ? c.debit : 0; c.credit = c.credit >= 0 ? c.credit : -1; }
+      else { c.amt = c.debit >= 0 ? c.debit : 0; c.debit = c.credit = -1; }
+      renderCmImport();
+    } else if (d.cmImp) { U.imp[d.cmImp] = e.target.value; renderCmImport(); }
+    else if (e.target.id === 'cmFile') { cmLoadFile(e.target.files[0]); e.target.value = ''; }
+  });
+  root.addEventListener('dragover', e => { if (!on() || !e.dataTransfer?.types?.includes('Files')) return; e.preventDefault(); $('#cmDrop')?.classList.add('over'); });
+  root.addEventListener('dragleave', e => { if (on() && !root.contains(e.relatedTarget)) $('#cmDrop')?.classList.remove('over'); });
+  root.addEventListener('drop', e => {
+    if (!on() || !e.dataTransfer?.files?.length) return;
+    e.preventDefault(); $('#cmDrop')?.classList.remove('over');
+    cmLoadFile(e.dataTransfer.files[0]);
+  });
+  root.addEventListener('keydown', e => {
+    if (!on() || e.key !== 'Enter') return;
+    if (e.target.matches('.cm-drop, tr[tabindex]')) e.target.click();
+  });
+  root.addEventListener('click', e => {
+    if (!on()) return;
+    const b = e.target.closest('[data-cm-upload],[data-cm-commit],[data-cm-cancel]'); if (!b) return;
+    if ('cmUpload' in b.dataset) $('#cmFile').click();
+    else if ('cmCommit' in b.dataset) (ui.page === 'bills' ? bmCommitImport : cmCommitImport)();
+    else { impUi().imp = null; renderCmImport(); }
+  });
+
+  const onB = () => ui.page === 'bills';
+  let t;
+  root.addEventListener('input', e => {
+    if (!onB() || e.target.dataset.bm !== 'rise') return;
+    bmUi().rise = +e.target.value || 0; $('#bmRiseOut').textContent = `+${bmUi().rise}%`;
+    clearTimeout(t); t = setTimeout(() => { const top = root.scrollTop; renderBillManager(); root.scrollTop = top; }, 160);
+  });
+  root.addEventListener('change', e => {
+    if (!onB()) return;
+    const U = bmUi(), d = e.target.dataset;
+    if (d.bmA) { U[d.bmA] = e.target.value; U.fresh = null; renderBmAnalysis(); }
+    else if (d.bmLink && e.target.value) {
+      const b = state.bills.find(x => x.id === e.target.value); if (!b) return;
+      const r = (ui.bmUntracked || []).find(x => x.key === d.bmLink);
+      const keys = billKeys(b).custom ? billKeys(b).list : [];
+      b.matchText = [...new Set([...keys, d.bmLink])].join(', ');
+      persist(() => Store.put('bills', b));
+      logActivity('🔗', `Linked "${r?.name || d.bmLink}" payments to bill "${b.name}"`, '#/bills');
+      toast(`Payments from ${r?.name || d.bmLink} now count as ${b.name}`);
+      const top = root.scrollTop; renderBillManager(); root.scrollTop = top;
+    }
+  });
+  root.addEventListener('click', e => {
+    if (!onB()) return;
+    const U = bmUi(), b = e.target.closest('[data-bm-sel],[data-bm-cat],[data-bm-edit],[data-bm-fund],[data-bm-setamt],[data-bm-add],[data-bm-delstmt],[data-bm-fresh]');
+    if (!b || (b.tagName === 'SELECT')) return;
+    const d = b.dataset;
+    if (d.bmSel) {
+      U.sel = d.bmSel;
+      $$('[data-bm-sel]').forEach(x => x.classList.toggle('sel', x.dataset.bmSel === U.sel));
+      renderBmDetail();
+      $('#bmDetail')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (d.bmCat) { U.cat = U.cat === d.bmCat && d.bmCat !== 'all' ? 'all' : d.bmCat; const top = root.scrollTop; renderBillManager(); root.scrollTop = top; }
+    else if (d.bmEdit) openEditorFor(d.bmEdit);
+    else if (d.bmFund) { const x = state.bills.find(y => y.id === d.bmFund); startFlow(autoFrom(x)?.id || state.inflows[0]?.id, d.bmFund); }
+    else if (d.bmSetamt) {
+      const [id, v] = d.bmSetamt.split(':'), x = state.bills.find(y => y.id === id); if (!x) return;
+      const old = x.amount; x.amount = Math.round(+v * 100) / 100;
+      persist(() => Store.put('bills', x));
+      logActivity('✏️', `Updated bill "${x.name}" from ${money(old)} to ${money(x.amount)} (from bank statement)`, '#/bills');
+      toast(`${x.name} updated to ${money(x.amount)}`);
+      renderAll();
+    } else if (d.bmAdd) {
+      const r = (ui.bmUntracked || []).find(x => x.key === d.bmAdd); if (!r) return;
+      const sub = state.categories.find(c => /subscri/i.test(c.name)), util = state.categories.find(c => /utilit/i.test(c.name));
+      const fromAcct = U.aAcct !== 'all' && U.aAcct !== 'none' ? U.aAcct : '';
+      ui.billDraft = { _draft: true, name: r.name, amount: Math.round(r.amt * 100) / 100, frequency: BM_FREQ[r.cadence] || 'monthly',
+        dueDay: r.last.getDate(), categoryId: (r.cat === 'subs' ? sub : r.cat === 'bills' ? util : null)?.id ?? state.categories[0]?.id ?? '',
+        icon: CM_CAT[r.cat]?.icon || '🧾', matchText: r.key, autopay: !!fromAcct, autopayFrom: fromAcct };
+      goMaster('bills');
+    } else if (d.bmDelstmt) bmDeleteStatement(d.bmDelstmt);
+    else if ('bmFresh' in d) { U.fresh = null; renderBmAnalysis(); }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Notifications: dated activity log + live reminders                  */
+/* ------------------------------------------------------------------ */
+const ACT_MAX = 300;
+function logActivity(icon, text, link = '') {
+  if (!state) return;
+  const doc = { id: uid(), at: new Date().toISOString(), icon, text: String(text).slice(0, 240), link };
+  state.activity ||= [];
+  state.activity.push(doc);
+  persist(() => Store.put('activity', doc));
+  if (state.activity.length > ACT_MAX) {
+    const old = state.activity.splice(0, state.activity.length - ACT_MAX).map(x => x.id);
+    persist(() => Store.remove('activity', old));
+  }
+  renderBell();
+}
+// things that need attention right now (worked out live, not stored)
+function reminders() {
+  if (!state) return [];
+  const t = todayDate(), out = [];
+  const rows = [...upcomingFor(t.getFullYear(), t.getMonth()).rows, ...upcomingFor(t.getFullYear(), t.getMonth() + 1).rows];
+  const label = r => r.kind === 'card' ? 'Card repayment' : r.kind === 'loan' ? 'Loan repayment' : 'Bill';
+  let bank = null;
+  // a manual bill that already shows up on an uploaded bank statement doesn't need a reminder
+  const paidOnStatement = (it, d) => (bank ||= bankTxns().filter(x => x.amt > 0)).some(x => Math.abs(dayDiff(d, x.date)) <= 6 && billTextMatch(it, x.desc));
+  for (const r of rows) {
+    const n = dayDiff(t, r.date);
+    if (n < -7 || n > 3) continue;
+    const it = r.item, f = autoFrom(it);
+    if (!it.autopay && r.kind === 'bill' && state.bankStatements?.length && paidOnStatement(it, r.date)) continue;
+    if (!it.autopay && n < 0) out.push({ level: 'bad', icon: '⏰', date: r.date, text: `${label(r)} <b>${esc(it.name)}</b> (${money(r.amount)}) was due ${relDay(n).toLowerCase()}. Check it's been paid.`, link: '#/' });
+    else if (!it.autopay && n >= 0) out.push({ level: n <= 1 ? 'bad' : 'warn', icon: '✋', date: r.date, text: `Pay <b>${esc(it.name)}</b> ${money(r.amount)} ${relDay(n).toLowerCase()}.`, link: '#/' });
+    else if (it.autopay && n >= 0 && n <= 2) out.push({ level: 'info', icon: '⟳', date: r.date, text: `Autopay: <b>${esc(it.name)}</b> ${money(r.amount)} ${relDay(n).toLowerCase()}${f ? ` from ${esc(f.name)}` : ''}.`, link: '#/' });
+  }
+  const f = cashFigures();
+  if (f.cash < f.stillDue) out.unshift({ level: 'bad', icon: '⚠️', date: t, text: `Cash in Hand is ${money(f.stillDue - f.cash, true)} short of the payments still due this month.`, link: '#/' });
+  for (const k of state.cards) {
+    const u = +k.creditLimit ? (+k.balance || 0) / k.creditLimit * 100 : 0;
+    if (u >= 50) out.push({ level: 'warn', icon: '💳', date: t, text: `<b>${esc(k.name)}</b> is at ${u.toFixed(0)}% of its limit.`, link: '#/cards' });
+  }
+  for (const b of insPolicies()) {
+    const r = insRenewal(b), n = r ? dayDiff(t, r) : null;
+    if (n != null && n >= 0 && n <= 30) out.push({ level: n <= 7 ? 'warn' : 'info', icon: '🛡️', date: r, text: `<b>${esc(b.name)}</b> renews ${relDay(n).toLowerCase()}. Compare quotes before it does.`, link: '#/insurance' });
+  }
+  for (const s of superAccts()) {
+    const c = superThisFY(s), cap = superCfg().ccap;
+    if (c.conc > cap) out.push({ level: 'warn', icon: '🦘', date: t, text: `<b>${esc(s.name)}</b>: concessional contributions of ${money(c.conc, true)} are over the ${money(cap, true)} cap this financial year.`, link: '#/super' });
+  }
+  for (const x of [...state.loans, ...state.cards, ...state.bills]) if (x.autopay && !x.autopayFrom) {
+    out.push({ level: 'info', icon: '🏦', date: t, text: `<b>${esc(x.name)}</b> is on autopay but the account it comes out of isn't set.`, link: '#/master/' + (state.bills.includes(x) ? 'bills' : state.cards.includes(x) ? 'cards' : 'loans') });
+  }
+  return out.sort((p, q) => ({ bad: 0, warn: 1, info: 2 }[p.level] - { bad: 0, warn: 1, info: 2 }[q.level]) || p.date - q.date);
+}
+const notifSeen = () => state?.settings?.notifSeen || '';
+function renderBell() {
+  const b = $('#btnBell'); if (!b) return;
+  if (!state) { b.hidden = true; return; }
+  b.hidden = false;
+  const unread = (state.activity || []).filter(a => a.at > notifSeen()).length;
+  const urgent = reminders().filter(r => r.level === 'bad').length;
+  const n = unread + urgent;
+  b.querySelector('.bell-n').textContent = n > 99 ? '99+' : n;
+  b.querySelector('.bell-n').hidden = !n;
+  b.classList.toggle('urgent', urgent > 0);
+  b.title = `${urgent ? `${urgent} need attention · ` : ''}${unread} new activit${unread === 1 ? 'y' : 'ies'}`;
+  if (!$('#notifPanel').hidden) renderNotifPanel();
+}
+function renderNotifPanel() {
+  const p = $('#notifPanel'), seen = notifSeen();
+  const rem = reminders(), acts = [...(state.activity || [])].reverse();
+  const dayKey = a => a.at.slice(0, 10), today = isoDate(todayDate()), yest = isoDate(addDays(todayDate(), -1));
+  const dayLabel = k => (k === today ? 'Today' : k === yest ? 'Yesterday' : fmtD(parseYMD(k), { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' }));
+  const groups = [];
+  for (const a of acts) { const k = isoDate(new Date(a.at)); if (!groups.length || groups[groups.length - 1].k !== k) groups.push({ k, items: [] }); groups[groups.length - 1].items.push(a); }
+  p.innerHTML = `<div class="np-head"><b>Notifications</b>
+      <button type="button" class="linkish" data-np="read">Mark all read</button><button type="button" class="up-close" data-np="close" aria-label="Close">✕</button></div>
+    <div class="np-body">
+      ${rem.length ? `<div class="np-sec">Reminders <span>${rem.length}</span></div>${rem.map(r => `<a class="np-item ${r.level}" href="${r.link}" data-np="go">
+        <span class="np-ico">${r.icon}</span><span class="np-txt">${r.text}<small>${fmtD(r.date, { weekday: 'short', day: 'numeric', month: 'short' })}</small></span></a>`).join('')}` : ''}
+      <div class="np-sec">Activity <span>${acts.length}</span></div>
+      ${groups.map(g => `<div class="np-day">${dayLabel(g.k)}</div>${g.items.map(a => `<${a.link ? `a href="${esc(a.link)}"` : 'div'} class="np-item${a.at > seen ? ' unread' : ''}" data-np="go">
+        <span class="np-ico">${esc(a.icon || '•')}</span><span class="np-txt">${esc(a.text)}<small>${new Date(a.at).toLocaleString(undefined, { day: 'numeric', month: 'short', year: 'numeric', hour: 'numeric', minute: '2-digit' })}</small></span></${a.link ? 'a' : 'div'}>`).join('')}`).join('')
+        || '<p class="muted np-empty">Nothing yet. Adding, editing or deleting records, imports and other changes are listed here with their date.</p>'}
+    </div>
+    ${acts.length ? '<div class="np-foot"><button type="button" class="linkish" data-np="clear">Clear activity log</button></div>' : ''}`;
+}
+function setNotifOpen(open) {
+  const p = $('#notifPanel');
+  p.hidden = !open;
+  $('#btnBell').setAttribute('aria-expanded', open);
+  if (open) renderNotifPanel();
+  else if (state && (state.activity || []).some(a => a.at > notifSeen())) markNotifRead();
+}
+function markNotifRead() {
+  const last = (state.activity || []).reduce((m, a) => (a.at > m ? a.at : m), '');
+  if (!last || last <= notifSeen()) return;
+  state.settings.notifSeen = last;
+  persist(() => Store.saveSettings(state.settings));
+  renderBell();
+}
+function wireNotifications() {
+  $('#btnBell').addEventListener('click', e => { e.stopPropagation(); setNotifOpen($('#notifPanel').hidden); });
+  $('#notifPanel').addEventListener('click', e => {
+    e.stopPropagation();
+    const a = e.target.closest('[data-np]'); if (!a) return;
+    const k = a.dataset.np;
+    if (k === 'close') setNotifOpen(false);
+    else if (k === 'read') { markNotifRead(); renderNotifPanel(); }
+    else if (k === 'clear') {
+      if (!confirm('Clear the whole activity log? This can\'t be undone.')) return;
+      const ids = state.activity.map(x => x.id); state.activity = [];
+      persist(() => Store.remove('activity', ids));
+      renderBell(); renderNotifPanel();
+    } else if (k === 'go' && a.tagName === 'A') setNotifOpen(false);
+  });
+  document.addEventListener('click', () => { if (!$('#notifPanel').hidden) setNotifOpen(false); });
+  document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('#notifPanel').hidden) setNotifOpen(false); });
+}
+
+// sample bank account statement for the demo: three months of bill payments and everyday spending
+function demoBankStatement(s, acctId, payAcct) {
+  let seed = 4242;
+  const rnd = () => ((seed = (seed * 1103515245 + 12345) % 2147483648) / 2147483648);
+  const t = todayDate(), from = new Date(t.getFullYear(), t.getMonth() - 3, 1), to = addDays(t, -1);
+  const txns = [], push = (d, desc, amt) => txns.push({ d: isoDate(d), desc, amt: Math.round(amt * 100) / 100 });
+  const text = { 'Electricity': 'BRIGHTPOWER ENERGY DIRECT DEBIT', 'Water & Sewer': 'CITYWATER BPAY', 'Home Internet': 'NETLINK BROADBAND', 'Mobile Plan': 'TELCO ONE MOBILE',
+    'Streaming Bundle': 'STREAMFLIX BUNDLE', 'Music Streaming': 'TUNEBOX MUSIC', 'Gym Membership': 'PULSE FITNESS DD', 'Daycare': 'LITTLE STARS CHILDCARE',
+    'Groceries': 'FRESHMART SUPERMARKET', 'Fuel': 'CITY FUEL', 'Car Insurance': 'SAFEDRIVE INSURANCE', 'Home Insurance': 'HOMESAFE INSURANCE', 'Property Tax': 'COUNCIL RATES',
+    'Health Insurance': 'HARBOUR HEALTH PREMIUM', 'Life Insurance': 'EVERGUARD LIFE DD' };
+  const keys = { 'Electricity': 'brightpower', 'Water & Sewer': 'citywater', 'Home Internet': 'netlink', 'Mobile Plan': 'telco one', 'Streaming Bundle': 'streamflix bundle',
+    'Music Streaming': 'tunebox', 'Gym Membership': 'pulse fitness', 'Daycare': 'little stars', 'Groceries': 'freshmart', 'Fuel': 'city fuel', 'Car Insurance': 'safedrive', 'Home Insurance': 'homesafe', 'Property Tax': 'council rates', 'Health Insurance': 'harbour health', 'Life Insurance': 'everguard' };
+  let gymSkipped = false, n = 0;
+  for (const b of s.bills) {
+    if (keys[b.name]) b.matchText = keys[b.name];
+    if (!text[b.name]) continue;
+    let dates = billDatesBetween(billPast(b, from), from, to) || [];
+    // everyday bills with no schedule (groceries, fuel) still show up as regular card-less spending
+    if (!dates.length && freqOf(b.frequency).perYear === 52) for (let d = addDays(from, 5); d <= to; d = addDays(d, 7)) dates.push(d);
+    dates.forEach((d, i) => {
+      if (b.name === 'Gym Membership' && !gymSkipped && i === 1) { gymSkipped = true; return; }
+      let amt = +b.amount;
+      if (b.name === 'Electricity') amt = [128.4, 141.9, 156.2, 158.75][i] || 158.75;
+      else if (b.name === 'Home Internet') amt = i >= dates.length - 1 ? 79.99 : 75;
+      else if (b.name === 'Groceries' || b.name === 'Fuel') amt = amt * (0.75 + rnd() * 0.5);
+      push(addDays(d, Math.floor(rnd() * 2)), text[b.name], amt); n++;
+    });
+  }
+  for (let d = new Date(from); d <= to; d = addDays(d, 1)) {
+    if (d.getDate() === 9) push(d, 'CLOUDBOX STORAGE SUBSCRIPTION', 9.99);
+    if (d.getDate() === 21) push(d, 'PAWSURE PET INSURANCE', 38.5);
+    if (d.getDate() === 1) push(d, 'NORTHSTAR BANK HOME LOAN REPAYMENT', 2150);
+    if (rnd() < 0.18) push(d, pick2(rnd, ['CORNER CAFE', 'CITY PHARMACY', 'BOOKNOOK STORE', 'HARDWARE HUB']), 8 + rnd() * 60);
+    if (dayDiff(from, d) % 14 === 3) push(d, 'PAYROLL DAY JOB SALARY', -3200);
+  }
+  txns.sort((a, b) => a.d.localeCompare(b.d));
+  return { id: uid(), accountId: acctId, file: `main-checking-${isoDate(to).slice(0, 7)}.csv`, uploadedAt: new Date().toISOString(), createdAt: Date.now(), from: txns[0].d, to: txns[txns.length - 1].d, txns };
+}
+const pick2 = (rnd, a) => a[Math.floor(rnd() * a.length)];
+
+/* ------------------------------------------------------------------ */
+/* Insurance Manager: policies are bills in an insurance category      */
+/* ------------------------------------------------------------------ */
+const INS_TYPES = [
+  ['home', 'Home (building)', '🏠', '#60a5fa'], ['contents', 'Contents', '🛋️', '#38bdf8'], ['landlord', 'Landlord', '🏘️', '#22d3ee'],
+  ['car', 'Car', '🚗', '#fb923c'], ['health', 'Health', '🩺', '#2dd4bf'], ['life', 'Life', '🕊️', '#a78bfa'],
+  ['tpd', 'TPD', '🧑‍🦽', '#c084fc'], ['income', 'Income protection', '💼', '#f472b6'], ['trauma', 'Trauma', '❤️‍🩹', '#f87171'],
+  ['pet', 'Pet', '🐾', '#a3e635'], ['travel', 'Travel', '✈️', '#facc15'], ['other', 'Other', '🛡️', '#94a3b8'],
+].map(([id, name, icon, color]) => ({ id, name, icon, color }));
+const INS = Object.fromEntries(INS_TYPES.map(t => [t.id, t]));
+const isInsCat = id => /insur/i.test(state.categories.find(c => c.id === id)?.name || '');
+const insPolicies = () => state.bills.filter(b => b.insType || isInsCat(b.categoryId));
+// a policy's type: what was chosen, else a guess from its name
+function insTypeOf(b) {
+  if (INS[b.insType]) return INS[b.insType];
+  const n = String(b.name || '').toLowerCase();
+  const g = /content/.test(n) ? 'contents' : /landlord|rental/.test(n) ? 'landlord' : /home|house|building/.test(n) ? 'home'
+    : /car|auto|vehicle|motor/.test(n) ? 'car' : /health|hospital|extras/.test(n) ? 'health' : /\blife\b/.test(n) ? 'life'
+    : /tpd|disab/.test(n) ? 'tpd' : /income/.test(n) ? 'income' : /trauma/.test(n) ? 'trauma' : /pet|dog|cat\b/.test(n) ? 'pet' : /travel/.test(n) ? 'travel' : 'other';
+  return INS[g];
+}
+const insYearly = b => billMonthly(b) * 12;
+// the next renewal date: the one recorded (rolled forward a year at a time), else the next payment of a yearly policy
+function insRenewal(b) {
+  const t = todayDate();
+  let r = parseYMD(b.renewal);
+  if (r) { while (r < t) r = new Date(r.getFullYear() + 1, r.getMonth(), r.getDate()); return r; }
+  return freqOf(b.frequency).perYear === 1 ? billNext(b) : null;
+}
+const imUi = () => (ui.im ||= { sel: null, type: 'all', loading: 8 });
+
+function renderInsuranceManager() {
+  const el = $('#tools'); if (!el || !state) return;
+  const U = imUi(), pols = insPolicies(), t = todayDate(), M = metrics();
+  const insCat = state.categories.find(c => /insur/i.test(c.name));
+  const head = `<header class="lm-head">
+      <div><h2>🛡️ Insurance Manager</h2>
+      <p>Every insurance policy in one place: what you pay per year, how much you're covered for, when each policy renews and whether it's funded. Policies are bills in an Insurance category, so they also appear in the Bill Manager, the money maps and upcoming payments.</p></div>
+      <div class="cm-head-actions"><button type="button" class="btn primary sm" data-im-add>＋ Add a policy</button><a class="btn ghost sm" href="#/bills">🧾 Bill Manager</a></div>
+    </header>`;
+  if (!pols.length) {
+    el.innerHTML = `<div class="lm cm bm im">${head}<div class="tool-empty cm-empty"><div class="tool-ico">🛡️</div><h2>No insurance policies yet</h2>
+      <p>Add a bill in the <b>${esc(insCat?.name || 'Insurance')}</b> category (Master Data → Bills). Its form then asks for the policy type, insurer, cover amount, excess and renewal date.</p>
+      <button type="button" class="btn primary" data-im-add>＋ Add a policy</button></div></div>`;
+    return;
+  }
+  const yearly = pols.reduce((s, b) => s + insYearly(b), 0);
+  const cover = pols.reduce((s, b) => s + (+b.cover || 0), 0);
+  const renewals = pols.map(b => ({ b, d: insRenewal(b) })).filter(x => x.d).sort((p, q) => p.d - q.d);
+  const nexts = pols.map(b => ({ b, d: billNext(b) })).filter(x => x.d).sort((p, q) => p.d - q.d);
+  const funded = pols.reduce((s, b) => { const c = coverage('bill', b, M); return s + Math.min(c.funded, c.need); }, 0);
+  const auto = pols.filter(b => b.autopay).length;
+  const types = [...pols.reduce((m, b) => { const ty = insTypeOf(b), o = m.get(ty.id) || { ...ty, total: 0, n: 0, cover: 0 }; o.total += insYearly(b); o.n++; o.cover += +b.cover || 0; return m.set(ty.id, o); }, new Map()).values()].sort((p, q) => q.total - p.total);
+  const proj = billProjection(pols, 12, 0, b => insTypeOf(b).id);
+  const peak = [...proj].sort((p, q) => q.total - p.total)[0];
+  // paying more often than yearly usually costs extra: what yearly payment could save
+  const often = pols.filter(b => freqOf(b.frequency).perYear > 1 && +b.amount > 0).map(b => ({ b, y: insYearly(b), save: insYearly(b) * (1 - 1 / (1 + U.loading / 100)) }));
+  const income = state.inflows.filter(i => typeRec('inflow', i.type).id === 'salary').reduce((s, i) => s + nodeNeed('inflow', i) * 12, 0);
+  const have = new Set(pols.map(b => insTypeOf(b).id));
+  const life = pols.filter(b => insTypeOf(b).id === 'life').reduce((s, b) => s + (+b.cover || 0), 0);
+  const list = [...pols].filter(b => U.type === 'all' || insTypeOf(b).id === U.type)
+    .sort((p, q) => (insRenewal(p) || billNext(p) || Infinity) - (insRenewal(q) || billNext(q) || Infinity));
+  const daysTo = d => dayDiff(t, d);
+  if (!pols.find(b => b.id === U.sel)) U.sel = (list[0] || pols[0])?.id || null;
+
+  el.innerHTML = `<div class="lm cm bm im">${head}
+    <section class="lm-kpis">
+      ${kpi('Premiums per year', money(yearly), `${pols.length} polic${pols.length === 1 ? 'y' : 'ies'} · ${money(yearly / 12)} a month`, 'warn')}
+      ${kpi('Total cover', cover ? money(cover, true) : '—', cover ? `sum insured across ${pols.filter(b => +b.cover > 0).length} policies` : 'add cover amounts to policies')}
+      ${renewals[0] ? kpi('Next renewal', esc(renewals[0].b.name), `${fmtD(renewals[0].d, { day: 'numeric', month: 'short', year: 'numeric' })} · ${relDay(daysTo(renewals[0].d)).toLowerCase()}`, daysTo(renewals[0].d) <= 30 ? 'warn' : '') : kpi('Next renewal', '—', 'add renewal dates to policies')}
+      ${nexts[0] ? kpi('Next premium', money(nexts[0].b.amount), `${esc(nexts[0].b.name)} · ${fmtD(nexts[0].d, { weekday: 'short', day: 'numeric', month: 'short' })}`) : ''}
+      ${kpi('On autopay', `${auto} of ${pols.length}`, pols.length - auto ? `${pols.length - auto} you pay yourself` : 'all automatic', pols.length - auto ? 'warn' : 'good')}
+      ${kpi('Funded by flows', fmtPct(yearly ? funded * 12 / yearly * 100 : 0, 0), yearly / 12 - funded > 0.5 ? `${money(yearly / 12 - funded, true)}/mo not covered` : 'fully covered', yearly / 12 - funded > 0.5 ? 'bad' : 'good')}
+    </section>
+    <div class="lm-grid2">
+      <section class="card lm-card"><div class="lm-card-h"><h3>Premiums, next 12 months</h3><small class="muted">by policy type</small></div>
+        <div class="lm-chart" id="imMonths"></div>
+        <p class="form-note">${peak ? `Biggest month: <b>${fmtD(peak.date, { month: 'long' })}</b> at ${money(peak.total)}.` : ''} Hover a month to see which premiums fall in it.</p></section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>By type</h3><small class="muted">per year</small></div>
+        <div class="cm-donut-wrap"><div class="cm-donut bm-donut" id="imDonut"></div>
+        <div class="lm-table-wrap cm-cat-table"><table class="lm-table"><thead><tr><th>Type</th><th>Per year</th><th>Cover</th><th>Share</th></tr></thead><tbody>
+          ${types.map(c => `<tr data-im-type="${c.id}" tabindex="0" class="${U.type === c.id ? 'sel' : ''}" title="Show these policies"><td><span class="cm-sw" style="background:${c.color}"></span>${c.icon} ${esc(c.name)} <small>${c.n}</small></td>
+            <td class="num">${money(c.total)}</td><td class="num">${c.cover ? money(c.cover, true) : '—'}</td><td class="num">${(c.total / yearly * 100).toFixed(0)}%</td></tr>`).join('')}
+        </tbody></table></div></div></section>
+    </div>
+    <section class="card lm-card"><div class="lm-card-h"><h3>Policies</h3><small class="muted">Sorted by renewal. Click a policy for its details</small></div>
+      <div class="chips">${[{ id: 'all', name: 'All', icon: '' }, ...types].map(c =>
+        `<button type="button" class="chip${U.type === c.id ? ' active' : ''}" data-im-type="${c.id}"${c.color ? ` style="--c:${c.color}"` : ''}>${c.icon ? c.icon + ' ' : ''}${esc(c.name)}</button>`).join('')}</div>
+      <div class="lm-table-wrap"><table class="lm-table lm-glance"><thead><tr><th>Policy</th><th>Cover</th><th>Excess</th><th>Premium</th><th>Per year</th><th>Renews</th><th>Payment</th><th>Funded</th></tr></thead><tbody>
+        ${list.map(b => { const ty = insTypeOf(b), r = insRenewal(b), c = coverage('bill', b, M), f = autoFrom(b);
+          return `<tr class="${b.id === U.sel ? 'sel' : ''}" data-im-sel="${b.id}" tabindex="0">
+          <td><span class="lm-name">${ty.icon} ${esc(b.name)}</span><small>${esc(ty.name)}${b.insurer ? ' · ' + esc(b.insurer) : ''}${b.accountNumber ? ' · ' + esc(maskAcct(b.accountNumber)) : ''}</small></td>
+          <td class="num">${+b.cover ? money(b.cover, true) : '<small class="muted">—</small>'}</td><td class="num">${b.excess != null && b.excess !== '' ? money(b.excess) : '<small class="muted">—</small>'}</td>
+          <td class="num">${money(b.amount)}<small>${esc(freqLabel(b.frequency))}</small></td><td class="num">${money(insYearly(b))}</td>
+          <td>${r ? `${fmtD(r, { day: 'numeric', month: 'short', year: 'numeric' })}<small class="${daysTo(r) <= 30 ? 'txt-warn' : ''}">${relDay(daysTo(r)).toLowerCase()}</small>` : '<small class="muted">not set</small>'}</td>
+          <td>${b.autopay ? `<span class="up-pay auto">⟳ Autopay</span><small>${f ? 'from ' + esc(f.name) : 'account not set'}</small>` : '<span class="up-pay manual">✋ Manual</span>'}</td>
+          <td><div class="lm-share bm-fund ${statusClass('bill', c.frac)}"><i style="width:${Math.min(100, c.frac * 100).toFixed(0)}%"></i></div><small>${c.need ? (c.frac * 100).toFixed(0) + '%' : '—'}</small></td></tr>`; }).join('')}
+      </tbody></table></div></section>
+    <section class="card lm-card lm-detail" id="imDetail"><div id="imResults"></div></section>
+    <div class="lm-grid2">
+      <section class="card lm-card"><div class="lm-card-h"><h3>Paying yearly instead</h3>
+        <label class="bm-rise">Extra for paying in instalments <input type="range" data-im="loading" min="0" max="20" step="1" value="${U.loading}"><b id="imLoadOut">${U.loading}%</b></label></div>
+        ${often.length ? `<div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Policy</th><th>Paid</th><th>Per year</th><th>Could save</th></tr></thead><tbody>
+          ${often.map(o => `<tr data-im-sel="${o.b.id}" tabindex="0"><td><span class="lm-name">${insTypeOf(o.b).icon} ${esc(o.b.name)}</span></td><td>${esc(freqLabel(o.b.frequency))}</td><td class="num">${money(o.y)}</td><td class="num txt-good">${money(o.save)}</td></tr>`).join('')}
+          <tr class="cm-total"><td colspan="3">Total a year</td><td class="num txt-good">${money(often.reduce((s, o) => s + o.save, 0))}</td></tr>
+        </tbody></table></div>
+        <p class="form-note">Many insurers charge more when you pay monthly or quarterly. Set the slider to the difference your insurer quotes; the saving is what the same cover would cost paid once a year.</p>`
+        : '<p class="muted">All your policies are already paid yearly.</p>'}</section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>Cover check</h3><small class="muted">common types of cover</small></div>
+        <div class="im-check">${['home', 'contents', 'car', 'health', 'life', 'tpd', 'income', 'pet', 'travel', 'landlord'].map(id => `<span class="im-chk${have.has(id) ? ' on' : ''}">${have.has(id) ? '✓' : '·'} ${INS[id].icon} ${INS[id].name}</span>`).join('')}</div>
+        <ul class="lm-insights">
+          ${life && income ? `<li>Life cover of <b>${money(life, true)}</b> is <b>${(life / income).toFixed(1)}×</b> your yearly salary income (${money(income, true)}).</li>` : ''}
+          ${!have.has('income') && income ? `<li>No income protection recorded. If you can't work, your salary of ${money(income / 12, true)} a month stops. Check whether your super fund includes any.</li>` : ''}
+          ${!have.has('contents') && have.has('home') ? '<li>Home (building) cover usually excludes your belongings. Contents cover is a separate policy unless it\'s combined.</li>' : ''}
+          <li class="muted">Some cover (life, TPD, income protection) is often held inside super. Add those policies here with the super fund as the autopay account so they show up.</li>
+        </ul></section>
+    </div>
+  </div>`;
+  drawBillMonths($('#imMonths'), proj, id => INS[id]?.color || '#94a3b8', b => insTypeOf(b).color);
+  drawBillDonut($('#imDonut'), types, yearly, 'a year');
+  renderImDetail();
+}
+function renderImDetail() {
+  const box = $('#imResults'); if (!box) return;
+  const U = imUi(), b = insPolicies().find(x => x.id === U.sel); if (!b) { box.innerHTML = ''; return; }
+  const t = todayDate(), ty = insTypeOf(b), y = insYearly(b), r = insRenewal(b), n = billNext(b), f = autoFrom(b), c = coverage('bill', b, metrics());
+  const A = state.bankStatements?.length ? billAnalysis('all') : null, row = A?.rows.find(x => x.b === b);
+  const per = freqOf(b.frequency).perYear;
+  box.innerHTML = `
+    <div class="bm-detail-h"><h3>${ty.icon} ${esc(b.name)} <span class="pill" style="--c:${ty.color}">${esc(ty.name)}</span>${b.insurer ? `<small class="muted">${esc(b.insurer)}</small>` : ''}</h3>
+      <button type="button" class="btn ghost sm" data-im-edit="${b.id}">✎ Edit policy</button></div>
+    <section class="lm-kpis small">
+      ${kpi('Premium', money(b.amount), esc(freqLabel(b.frequency)))}
+      ${kpi('Per year', money(y), '', 'warn')}
+      ${kpi('Cover', +b.cover ? money(b.cover) : '—', +b.cover ? `${money(y / b.cover * 1000)} per $1,000 of cover a year` : 'add the sum insured')}
+      ${kpi('Excess', b.excess != null && b.excess !== '' ? money(b.excess) : '—', 'what you pay per claim')}
+      ${kpi('Renews', r ? fmtD(r, { day: 'numeric', month: 'short', year: 'numeric' }) : '—', r ? relDay(dayDiff(t, r)) : 'add the renewal date', r && dayDiff(t, r) <= 30 ? 'warn' : '')}
+      ${kpi('Payment', b.autopay ? '⟳ Autopay' : '✋ Manual', `${b.autopay ? (f ? 'from ' + esc(f.name) : 'account not set') : 'you pay it'}${n ? ' · next ' + fmtD(n, { day: 'numeric', month: 'short' }) : ''}`, c.frac >= 0.995 ? 'good' : 'bad')}
+    </section>
+    <ul class="lm-insights">
+      ${r && dayDiff(t, r) <= 45 ? `<li class="txt-warn">Renews ${relDay(dayDiff(t, r)).toLowerCase()}. Get a couple of comparison quotes before ${fmtD(r, { day: 'numeric', month: 'short' })}, and check the renewal notice for a price change.</li>` : ''}
+      ${row?.changed ? `<li class="${row.change > 0 ? 'txt-bad' : ''}">Your bank statement shows <b>${money(row.ref)}</b> paid, ${Math.abs(row.change).toFixed(0)}% ${row.change > 0 ? 'more' : 'less'} than the ${money(b.amount)} recorded. <button type="button" class="linkish" data-bm-setamt="${b.id}:${row.ref.toFixed(2)}">Update to ${money(row.ref)}</button></li>` : ''}
+      ${per > 1 ? `<li>Paid ${esc(freqLabel(b.frequency))}. If your insurer adds ${imUi().loading}% for instalments, paying yearly would save about <b>${money(y * (1 - 1 / (1 + imUi().loading / 100)))}</b> a year.</li>` : ''}
+      <li>A renewal increase of 10% adds ${money(y * 0.1)} a year; 20% adds ${money(y * 0.2)}.</li>
+      ${+b.excess > 0 && +b.amount ? `<li>A higher excess usually lowers the premium. Keep at least ${money(b.excess)} in savings so you can afford a claim.</li>` : ''}
+      ${c.need && c.frac < 0.995 ? `<li class="txt-bad">${money(c.need - c.funded)}/mo of this premium isn't covered by a flow. <button type="button" class="linkish" data-bm-fund="${b.id}">Fund it</button></li>` : ''}
+      ${!b.insType ? `<li class="muted">The policy type is a guess from its name. Set it in the policy form.</li>` : ''}
+    </ul>
+    <div class="lm-grid2">
+      <div><h4>Renewal what-if</h4><div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Change at renewal</th><th>Premium</th><th>Per year</th><th>Difference</th></tr></thead><tbody>
+        ${[-10, 0, 5, 10, 20].map(p => `<tr${p === 0 ? ' class="sel"' : ''}><td>${p === 0 ? 'Today' : (p > 0 ? '+' : '') + p + '%'}</td><td class="num">${money(b.amount * (1 + p / 100))}</td><td class="num">${money(y * (1 + p / 100))}</td><td class="num ${p > 0 ? 'txt-bad' : p < 0 ? 'txt-good' : 'muted'}">${p ? (p > 0 ? '+' : '−') + money(Math.abs(y * p / 100)) : '—'}</td></tr>`).join('')}
+      </tbody></table></div></div>
+      <div><h4>Premiums paid <small class="muted">from bank statements</small></h4>${row?.paid.length ? '<div class="lm-chart" id="imHist"></div>' : '<p class="muted">Upload a bank statement in the <a href="#/bills">Bill Manager</a> to see what was actually paid.</p>'}</div>
+    </div>`;
+  if (row?.paid.length) drawBillHistory($('#imHist'), b, row.paid);
+}
+function wireInsuranceManager() {
+  const root = $('#tools'), on = () => ui.page === 'insurance';
+  root.addEventListener('input', e => {
+    if (!on() || e.target.dataset.im !== 'loading') return;
+    imUi().loading = +e.target.value || 0; $('#imLoadOut').textContent = imUi().loading + '%';
+    clearTimeout(wireInsuranceManager.t); wireInsuranceManager.t = setTimeout(() => { const top = root.scrollTop; renderInsuranceManager(); root.scrollTop = top; }, 160);
+  });
+  root.addEventListener('keydown', e => { if (on() && e.key === 'Enter' && e.target.matches('tr[tabindex]')) e.target.click(); });
+  root.addEventListener('click', e => {
+    if (!on()) return;
+    const U = imUi(), b = e.target.closest('[data-im-sel],[data-im-type],[data-im-edit],[data-im-add],[data-bm-fund],[data-bm-setamt]'); if (!b) return;
+    const d = b.dataset;
+    if (d.imSel) {
+      U.sel = d.imSel;
+      $$('[data-im-sel]').forEach(x => x.classList.toggle('sel', x.dataset.imSel === U.sel && x.closest('.lm-glance')));
+      renderImDetail(); $('#imDetail')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    } else if (d.imType) { U.type = U.type === d.imType && d.imType !== 'all' ? 'all' : d.imType; const top = root.scrollTop; renderInsuranceManager(); root.scrollTop = top; }
+    else if (d.imEdit) openEditorFor(d.imEdit);
+    else if ('imAdd' in d) {
+      const cat = state.categories.find(c => /insur/i.test(c.name));
+      ui.billDraft = { _draft: true, _title: 'New insurance policy', icon: '🛡️', categoryId: cat?.id ?? '', frequency: 'annual', insType: 'car', autopay: true };
+      goMaster('bills');
+    } else if (d.bmFund) { const x = state.bills.find(y => y.id === d.bmFund); startFlow(autoFrom(x)?.id || state.inflows[0]?.id, d.bmFund); }
+    else if (d.bmSetamt) {
+      const [id, v] = d.bmSetamt.split(':'), x = state.bills.find(y => y.id === id); if (!x) return;
+      const old = x.amount; x.amount = Math.round(+v * 100) / 100;
+      persist(() => Store.put('bills', x));
+      logActivity('✏️', `Updated policy "${x.name}" from ${money(old)} to ${money(x.amount)} (from bank statement)`, '#/insurance');
+      toast(`${x.name} updated to ${money(x.amount)}`);
+      renderAll();
+    }
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Superannuation Manager                                              */
+/* ------------------------------------------------------------------ */
+const isSuperType = t => !!t && (t.id === 'super' || t.id === 'pension' || /super|pension|retire|401|kiwisaver/i.test(t.name || ''));
+const superAccts = () => state.inflows.filter(i => isSuperType(typeRec('inflow', i.type)));
+// assumptions, editable on the page and saved with your settings
+const SUPER_DEFAULTS = { ccap: 30000, nccap: 120000, wage: 3, infl: 2.5, retReturn: 6, target: 52000, endAge: 92 };
+const superCfg = () => ({ ...SUPER_DEFAULTS, ...(state.settings.superCfg || {}) });
+const smUi = () => (ui.sm ||= { sel: 'all', extraFn: 0, ret: null, fee: 0, age: null, real: true });
+// Australian resident income tax for the financial year (estimate; excludes offsets), plus 2% Medicare levy
+const TAX_BANDS = [[18200, 0], [45000, 0.15], [135000, 0.30], [190000, 0.37], [Infinity, 0.45]];
+const marginalRate = inc => { for (const [top, r] of TAX_BANDS) if (inc <= top) return r + (r ? 0.02 : 0); return 0.47; };
+// July–June financial year that contains a date
+const fyOf = (d = todayDate()) => { const y = d.getMonth() >= 6 ? d.getFullYear() : d.getFullYear() - 1; return { start: new Date(y, 6, 1), end: new Date(y + 1, 5, 30), label: `${y}–${String(y + 1).slice(2)}` }; };
+const smMissing = a => [!(+a.birthYear > 1900) && 'birth year', !(+a.superSalary >= 0 && a.superSalary !== '' && a.superSalary != null) && 'salary'].filter(Boolean);
+function superAge(a, d = todayDate()) { return +a.birthYear > 1900 ? d.getFullYear() - a.birthYear + (d.getMonth() / 12) : null; }
+// month-by-month projection of one account until retirement
+function superProject(a, o = {}) {
+  const C = superCfg(), age0 = superAge(a) ?? 40, retire = o.age ?? (+a.retireAge || 67);
+  const months = Math.max(0, Math.round((retire - age0) * 12));
+  const ret = (o.ret ?? (+a.returnPct || 7)) / 100, fee = Math.max(0, (+a.feePct || 0) + (o.fee || 0)) / 100;
+  const mGrow = Math.pow(1 + ret, 1 / 12) - 1, mFee = fee / 12, mInfl = Math.pow(1 + C.infl / 100, 1 / 12);
+  const sg = (a.sgRate === '' || a.sgRate == null ? 12 : +a.sgRate) / 100;
+  let bal = +a.balance || 0, salary = +a.superSalary || 0;
+  const tot = { start: bal, employer: 0, sacrifice: 0, personal: 0, tax: 0, fees: 0, ins: 0, earnings: 0 }, rows = [{ m: 0, age: age0, bal, real: bal }];
+  for (let m = 1; m <= months; m++) {
+    if (m % 12 === 1 && m > 1) salary *= 1 + C.wage / 100;
+    const emp = salary / 12 * sg, sac = (+a.sacrifice || 0) / 12 + (o.extraFn || 0) * 26 / 12, per = (+a.personal || 0) / 12;
+    const conc = emp + sac, div293 = salary + (emp + sac) * 12 > 250000 ? 0.15 : 0;
+    const tax = conc * (0.15 + div293), earn = bal * mGrow, fees = bal * mFee + (+a.feeAdmin || 0) / 12, ins = (+a.insPremium || 0) / 12;
+    bal = Math.max(0, bal + conc - tax + per + earn - fees - ins);
+    tot.employer += emp; tot.sacrifice += sac; tot.personal += per; tot.tax += tax; tot.fees += fees; tot.ins += ins; tot.earnings += earn;
+    if (m % 12 === 0 || m === months) rows.push({ m, age: age0 + m / 12, bal, real: bal / Math.pow(mInfl, m) });
+  }
+  return { bal, real: bal / Math.pow(mInfl, months), months, retire, age0, rows, tot };
+}
+// how long a balance lasts in retirement, drawing the target income (today's dollars, rising with inflation)
+function superLasts(bal, retireAge, yearsAhead) {
+  const C = superCfg();
+  let draw = C.target * Math.pow(1 + C.infl / 100, yearsAhead), age = retireAge;
+  if (!(bal > 0)) return { age: retireAge, never: false };
+  for (; age < 110; age++) {
+    bal = bal * (1 + C.retReturn / 100) - draw;
+    if (bal <= 0) return { age: age + 1, never: false };
+    draw *= 1 + C.infl / 100;
+  }
+  return { age: 110, never: true };
+}
+// concessional contributions in this financial year (employer + salary sacrifice) and after-tax ones
+function superThisFY(a, extraFn = 0) {
+  const sg = (a.sgRate === '' || a.sgRate == null ? 12 : +a.sgRate) / 100;
+  return { conc: (+a.superSalary || 0) * sg + (+a.sacrifice || 0) + extraFn * 26, nonc: +a.personal || 0 };
+}
+function drawSuperProjection(el, series, real) {
+  const f = chartFrame(el, 260);
+  const all = series.flatMap(s => s.rows);
+  const x = d3.scaleLinear().domain(d3.extent(all, d => d.age)).range([f.m.l, f.W - f.m.r]);
+  const y = d3.scaleLinear().domain([0, d3.max(all, d => (real ? d.real : d.bal)) || 1]).nice().range([f.H - f.m.b, f.m.t]);
+  chartAxes(f, x, y, null, v => `age ${Math.round(v)}`);
+  const line = d3.line().x(d => x(d.age)).y(d => y(real ? d.real : d.bal)).curve(d3.curveMonotoneX);
+  for (const s of series) {
+    f.svg.append('path').datum(s.rows).attr('class', 'sm-line' + (s.base ? ' base' : '')).attr('stroke', s.color).attr('d', line);
+    const last = s.rows[s.rows.length - 1];
+    if (!s.base) f.svg.append('circle').attr('cx', x(last.age)).attr('cy', y(real ? last.real : last.bal)).attr('r', 4).attr('fill', s.color);
+  }
+  const main = series.find(s => !s.base) || series[0];
+  chartHover(el, f, d => x(d.age), main.rows, d => `<div class="lm-tip-h">Age ${Math.floor(d.age)}</div>`
+    + series.map(s => { const r = s.rows.reduce((p, q) => (Math.abs(q.age - d.age) < Math.abs(p.age - d.age) ? q : p)); return tipRow(s.color, esc(s.name), money(real ? r.real : r.bal)); }).join('')
+    + `<div class="tt-sub">${real ? "in today's dollars" : 'future dollars'}</div>`,
+    mx => { const a = x.invert(mx); let i = 0; main.rows.forEach((r, k) => { if (Math.abs(r.age - a) < Math.abs(main.rows[i].age - a)) i = k; }); return i; });
+}
+
+function renderSuperManager() {
+  const el = $('#tools'); if (!el || !state) return;
+  const U = smUi(), C = superCfg(), accts = superAccts(), fy = fyOf();
+  const head = `<header class="lm-head">
+      <div><h2>🦘 Superannuation Manager</h2>
+      <p>Your super balances, this year's contributions against the caps, and a projection to retirement with what-ifs for extra salary sacrifice, returns, fees and retirement age. Figures are estimates in Australian rules (15% contributions tax, ${fy.label} tax rates); they aren't financial advice.</p></div>
+      <div class="cm-head-actions"><a class="btn ghost sm" href="#/master/inflows">✎ Add or edit super accounts</a></div>
+    </header>`;
+  if (!accts.length) {
+    el.innerHTML = `<div class="lm cm sm">${head}<div class="tool-empty cm-empty"><div class="tool-ico">🦘</div><h2>No super accounts yet</h2>
+      <p>Add an inflow account with the type <b>Superannuation</b> (or Pension / Retirement) in Master Data → Inflow accounts. Its form asks for your salary, employer rate, salary sacrifice, fees and birth year.</p>
+      <a class="btn primary" href="#/master/inflows">＋ Add a super account</a></div></div>`;
+    return;
+  }
+  if (U.sel !== 'all' && !accts.find(a => a.id === U.sel)) U.sel = 'all';
+  const shown = U.sel === 'all' ? accts : accts.filter(a => a.id === U.sel);
+  const colors = ['#8ea2ff', '#2dd4bf', '#f5a524', '#f472b6', '#a3e635'];
+  const colorOf = a => colors[accts.indexOf(a) % colors.length];
+  const opts = { extraFn: U.extraFn, ret: U.ret, fee: U.fee, age: U.age };
+  const P = shown.map(a => ({ a, base: superProject(a), sc: superProject(a, opts) }));
+  const total = accts.reduce((s, a) => s + (+a.balance || 0), 0), shownBal = shown.reduce((s, a) => s + (+a.balance || 0), 0);
+  const sum = k => P.reduce((s, p) => s + p.sc[k], 0), sumB = k => P.reduce((s, p) => s + p.base[k], 0);
+  const atRet = sum('bal'), atRetReal = sum('real'), baseReal = sumB('real');
+  const maxYears = Math.max(...P.map(p => p.sc.months / 12));
+  const retireAge = Math.max(...P.map(p => p.sc.retire));
+  const lasts = superLasts(atRet, retireAge, maxYears);
+  const fyRows = shown.map(a => ({ a, ...superThisFY(a, U.extraFn) }));
+  const missing = shown.filter(a => smMissing(a).length);
+  const fees = P.reduce((s, p) => s + (+p.a.balance || 0) * (+p.a.feePct || 0) / 100 + (+p.a.feeAdmin || 0), 0);
+  const tot = k => P.reduce((s, p) => s + p.sc.tot[k], 0);
+  const parts = [['Today\'s balance', tot('start'), '#8ea2ff'], ['Employer contributions', tot('employer'), '#2dd4bf'], ['Salary sacrifice', tot('sacrifice'), '#a3e635'],
+    ['After-tax contributions', tot('personal'), '#facc15'], ['Investment earnings', tot('earnings'), '#60a5fa'], ['Contributions tax', -tot('tax'), '#f87171'],
+    ['Fees', -tot('fees'), '#fb923c'], ['Insurance in super', -tot('ins'), '#f472b6']].filter(p => Math.abs(p[1]) >= 1);
+  const big = Math.max(...parts.map(p => Math.abs(p[1])));
+  const one = shown.length === 1 ? shown[0] : null;
+  const salary = one ? +one.superSalary || 0 : 0, mr = marginalRate(salary);
+  const extraYear = U.extraFn * 26, takeHome = extraYear * (1 - mr), taxSaved = extraYear * (mr - 0.15);
+
+  el.innerHTML = `<div class="lm cm sm">${head}
+    ${accts.length > 1 ? `<div class="lm-pick">${[{ id: 'all', name: 'All accounts' }, ...accts].map(a => `<button type="button" class="chip${U.sel === a.id ? ' active' : ''}" data-sm-sel="${a.id}">${a.id === 'all' ? '' : '🦘 '}${esc(a.name)}</button>`).join('')}</div>` : ''}
+    ${missing.length ? `<div class="cm-fresh warn"><span>ℹ️</span><div>${missing.map(a => `<b>${esc(a.name)}</b> needs a ${smMissing(a).join(' and ')} for an accurate projection`).join('; ')}. <button type="button" class="linkish" data-sm-edit="${missing[0].id}">Add it</button></div></div>` : ''}
+    <section class="lm-kpis">
+      ${kpi('Super balance', money(U.sel === 'all' ? total : shownBal), `${shown.length} account${shown.length === 1 ? '' : 's'}${U.sel === 'all' ? '' : ` · ${money(total, true)} across all`}`)}
+      ${kpi(`At retirement (age ${retireAge})`, money(U.real ? atRetReal : atRet, true), U.real ? `in today's dollars · ${money(atRet, true)} in future dollars` : `future dollars · ${money(atRetReal, true)} in today's`, 'good')}
+      ${kpi('Lasts until', lasts.never ? 'age 110+' : `age ${lasts.age}`, `drawing ${money(C.target, true)} a year (today's dollars)`, lasts.age >= C.endAge || lasts.never ? 'good' : 'bad')}
+      ${kpi(`Concessional ${fy.label}`, money(fyRows.reduce((s, r) => s + r.conc, 0)), shown.length === 1 ? `${fmtPct(fyRows[0].conc / C.ccap * 100, 0)} of the ${money(C.ccap, true)} cap` : 'employer + salary sacrifice', fyRows.some(r => r.conc > C.ccap) ? 'bad' : '')}
+      ${kpi('Fees a year', money(fees), shownBal ? `${fmtPct(fees / shownBal * 100, 2)} of the balance` : '', fees / Math.max(1, shownBal) > 0.012 ? 'warn' : '')}
+      ${kpi('Years to retirement', maxYears.toFixed(1), `retiring at ${retireAge}`)}
+    </section>
+    <div class="lm-grid2">
+      <section class="card lm-card"><div class="lm-card-h"><h3>Projection to retirement</h3>
+        <div class="seg" role="group"><button type="button" class="${U.real ? 'active' : ''}" data-sm-real="1">Today's $</button><button type="button" class="${U.real ? '' : 'active'}" data-sm-real="0">Future $</button></div></div>
+        <div class="lm-chart" id="smChart"></div>
+        <p class="form-note">${U.extraFn || U.ret != null || U.fee || U.age != null ? `Dashed: without your what-ifs (${money(baseReal, true)} in today's dollars). ` : ''}Assumes salary grows ${C.wage}% a year and inflation of ${C.infl}%.</p></section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>What-ifs</h3><button type="button" class="linkish" data-sm-reset>Reset</button></div>
+        <div class="sm-whatif">
+          <label class="field"><span>Extra salary sacrifice per fortnight <b>${money(U.extraFn)}</b></span><input type="range" data-sm="extraFn" min="0" max="1000" step="10" value="${U.extraFn}"></label>
+          <label class="field"><span>Investment return <b>${(U.ret ?? (one ? +one.returnPct || 7 : 7)).toFixed(1)}% a year</b></span><input type="range" data-sm="ret" min="2" max="10" step="0.5" value="${U.ret ?? (one ? +one.returnPct || 7 : 7)}"></label>
+          <label class="field"><span>Change in fees <b>${U.fee > 0 ? '+' : ''}${U.fee.toFixed(2)}% of balance</b></span><input type="range" data-sm="fee" min="-1" max="1" step="0.05" value="${U.fee}"></label>
+          <label class="field"><span>Retire at <b>${U.age ?? (one ? +one.retireAge || 67 : 67)}</b></span><input type="range" data-sm="age" min="55" max="75" step="1" value="${U.age ?? (one ? +one.retireAge || 67 : 67)}"></label>
+        </div>
+        <ul class="lm-insights">
+          ${atRetReal !== baseReal ? `<li>${atRetReal > baseReal ? 'Adds' : 'Takes away'} <b>${money(Math.abs(atRetReal - baseReal), true)}</b> at retirement in today's dollars (${money(Math.abs(atRet - sumB('bal')), true)} in future dollars).</li>` : ''}
+          ${U.extraFn && one ? `<li>Sacrificing ${money(extraYear, true)} a year costs about <b>${money(takeHome, true)}</b> in take-home pay at your ${(mr * 100).toFixed(0)}% marginal rate (incl. Medicare), saving roughly ${money(Math.max(0, taxSaved), true)} in tax.</li>` : ''}
+          ${U.extraFn && !one ? '<li>Pick one account above to see the take-home cost of salary sacrifice.</li>' : ''}
+          ${fyRows.filter(r => r.conc > C.ccap).map(r => `<li class="txt-bad"><b>${esc(r.a.name)}</b>: ${money(r.conc)} of concessional contributions is over the ${money(C.ccap)} cap. The excess is taxed at your marginal rate.</li>`).join('')}
+          ${fyRows.filter(r => r.conc <= C.ccap && C.ccap - r.conc > 500 && +r.a.superSalary > 45000).map(r => `<li><b>${esc(r.a.name)}</b> has <b>${money(C.ccap - r.conc)}</b> of concessional cap left this year. Salary sacrificing up to that taxes it at 15% instead of ${(marginalRate(+r.a.superSalary) * 100).toFixed(0)}%.</li>`).join('')}
+          ${fyRows.filter(r => r.nonc > C.nccap).map(r => `<li class="txt-bad"><b>${esc(r.a.name)}</b>: after-tax contributions of ${money(r.nonc)} are over the ${money(C.nccap)} cap.</li>`).join('')}
+          ${P.filter(p => (+p.a.superSalary || 0) + superThisFY(p.a).conc > 250000).map(p => `<li class="txt-warn"><b>${esc(p.a.name)}</b>: income plus concessional contributions is over $250,000, so an extra 15% (Division 293) applies to contributions.</li>`).join('')}
+          <li>${lasts.never ? `At ${money(C.target, true)} a year, the balance keeps growing past age 110.` : `At ${money(C.target, true)} a year (today's dollars) and ${C.retReturn}% returns in retirement, the balance lasts until about <b>age ${lasts.age}</b>${lasts.age < C.endAge ? `, short of age ${C.endAge}` : ''}. The Age Pension may top this up; it isn't included.`}</li>
+        </ul></section>
+    </div>
+    <div class="lm-grid2">
+      <section class="card lm-card"><div class="lm-card-h"><h3>Where your retirement balance comes from</h3><small class="muted">future dollars, with what-ifs</small></div>
+        <div class="sm-parts">${parts.map(([n, v, c]) => `<div class="sm-part"><span>${n}</span><div class="sm-bar"><i style="width:${(Math.abs(v) / big * 100).toFixed(1)}%;background:${c}"></i></div><b class="${v < 0 ? 'txt-bad' : ''}">${v < 0 ? '−' : ''}${money(Math.abs(v), true)}</b></div>`).join('')}
+          <div class="sm-part total"><span>At retirement</span><div></div><b>${money(atRet, true)}</b></div></div>
+        <p class="form-note">Fees and insurance premiums inside super add up: ${money(tot('fees') + tot('ins'), true)} by retirement.</p></section>
+      <section class="card lm-card"><div class="lm-card-h"><h3>Contributions this financial year</h3><small class="muted">${fy.label} · 1 Jul – 30 Jun</small></div>
+        <div class="lm-table-wrap"><table class="lm-table"><thead><tr><th>Account</th><th>Employer</th><th>Salary sacrifice</th><th>Concessional cap</th><th>After-tax</th></tr></thead><tbody>
+          ${fyRows.map(r => { const sg = (r.a.sgRate === '' || r.a.sgRate == null ? 12 : +r.a.sgRate), emp = (+r.a.superSalary || 0) * sg / 100, u = r.conc / C.ccap;
+            return `<tr><td><span class="lm-name">🦘 ${esc(r.a.name)}</span><small>${esc(r.a.institution || '')}${r.a.superSalary ? ` · salary ${money(r.a.superSalary, true)}` : ''}</small></td>
+            <td class="num">${money(emp)}<small>${sg}% of salary</small></td><td class="num">${money(r.conc - emp)}${U.extraFn ? `<small>incl. ${money(U.extraFn * 26, true)} what-if</small>` : ''}</td>
+            <td><div class="lm-share bm-fund ${u > 1 ? 'none' : u > 0.9 ? 'partial' : 'ok'}"><i style="width:${Math.min(100, u * 100).toFixed(0)}%"></i></div><small>${money(r.conc, true)} of ${money(C.ccap, true)}</small></td>
+            <td class="num">${money(r.nonc)}<small>cap ${money(C.nccap, true)}</small></td></tr>`; }).join('')}
+        </tbody></table></div>
+        <p class="form-note">Yearly estimates from the salary and amounts on each account. Unused concessional cap from the last five years can sometimes be carried forward if your balance is under $500,000.</p></section>
+    </div>
+    <section class="card lm-card"><div class="lm-card-h"><h3>Accounts</h3><small class="muted">click to focus</small></div>
+      <div class="lm-table-wrap"><table class="lm-table lm-glance"><thead><tr><th>Account</th><th>Balance</th><th>Age</th><th>Return</th><th>Fees</th><th>Insurance</th><th>At retirement</th><th></th></tr></thead><tbody>
+        ${accts.map(a => { const p = superProject(a), age = superAge(a);
+          return `<tr class="${U.sel === a.id ? 'sel' : ''}" data-sm-sel="${a.id}" tabindex="0"><td><span class="lm-name"><span class="cm-sw" style="background:${colorOf(a)}"></span>${esc(a.name)}</span><small>${esc(a.institution || typeRec('inflow', a.type).name)}</small></td>
+          <td class="num">${money(a.balance)}</td><td>${age != null ? Math.floor(age) : '<small class="muted">—</small>'}<small>retire ${+a.retireAge || 67}</small></td><td class="num">${(+a.returnPct || 7).toFixed(1)}%</td>
+          <td class="num">${(+a.feePct || 0).toFixed(2)}%<small>+ ${money(+a.feeAdmin || 0)}/yr</small></td><td class="num">${+a.insPremium ? money(a.insPremium) + '/yr' : '—'}</td>
+          <td class="num"><b>${money(p.real, true)}</b><small>today's $</small></td><td><button type="button" class="btn ghost sm" data-sm-edit="${a.id}">✎</button></td></tr>`; }).join('')}
+      </tbody></table></div></section>
+    <section class="card lm-card"><div class="lm-card-h"><h3>Assumptions</h3><small class="muted">saved for all accounts</small></div>
+      <div class="cm-map sm-cfg">
+        ${[['ccap', 'Concessional cap ($/yr)', 500], ['nccap', 'Non-concessional cap ($/yr)', 1000], ['wage', 'Salary growth (%/yr)', 0.1], ['infl', 'Inflation (%/yr)', 0.1], ['retReturn', 'Return in retirement (%/yr)', 0.1], ['target', "Retirement income (today's $/yr)", 1000], ['endAge', 'Plan to age', 1]]
+          .map(([k, l, s]) => `<label class="field"><span>${l}</span><input type="number" inputmode="decimal" step="${s}" min="0" data-sm-cfg="${k}" value="${C[k]}"></label>`).join('')}
+      </div>
+      <p class="form-note">Caps change most years with indexation, so check the current figures with the ATO. Projections ignore the Age Pension, tax on earnings beyond what returns already net out, and changes to rules.</p></section>
+  </div>`;
+  drawSuperProjection($('#smChart'), [
+    ...(U.extraFn || U.ret != null || U.fee || U.age != null ? [{ name: 'Without what-ifs', color: '#64748b', base: true, rows: mergeRows(P.map(p => p.base.rows)) }] : []),
+    ...(P.length > 1 ? P.map(p => ({ name: p.a.name, color: colorOf(p.a), rows: p.sc.rows })) : []),
+    { name: P.length > 1 ? 'Total' : P[0].a.name, color: P.length > 1 ? '#e2e8f0' : colorOf(P[0].a), rows: mergeRows(P.map(p => p.sc.rows)) },
+  ], U.real);
+}
+// add several accounts' yearly rows together by the first account's ages (each account keeps its own age)
+function mergeRows(list) {
+  if (list.length === 1) return list[0];
+  const n = Math.max(...list.map(r => r.length));
+  return [...Array(n).keys()].map(i => {
+    const pts = list.map(r => r[Math.min(i, r.length - 1)]);
+    return { age: list[0][Math.min(i, list[0].length - 1)].age + Math.max(0, i - list[0].length + 1), bal: pts.reduce((s, p) => s + p.bal, 0), real: pts.reduce((s, p) => s + p.real, 0) };
+  });
+}
+function wireSuperManager() {
+  const root = $('#tools'), on = () => ui.page === 'super';
+  let t;
+  root.addEventListener('input', e => {
+    if (!on() || !e.target.dataset.sm) return;
+    const U = smUi(), k = e.target.dataset.sm; U[k] = +e.target.value;
+    const lbl = e.target.previousElementSibling?.querySelector('b');
+    if (lbl) lbl.textContent = k === 'extraFn' ? money(U[k]) : k === 'ret' ? `${U[k].toFixed(1)}% a year` : k === 'fee' ? `${U[k] > 0 ? '+' : ''}${U[k].toFixed(2)}% of balance` : String(U[k]);
+    clearTimeout(t); t = setTimeout(() => { const top = root.scrollTop, f = document.activeElement?.dataset.sm; renderSuperManager(); root.scrollTop = top; if (f) $(`[data-sm="${f}"]`)?.focus(); }, 200);
+  });
+  root.addEventListener('change', e => {
+    if (!on() || !e.target.dataset.smCfg) return;
+    const v = +e.target.value; if (!Number.isFinite(v) || v < 0) return toast('Enter a number', 'error');
+    state.settings.superCfg = { ...(state.settings.superCfg || {}), [e.target.dataset.smCfg]: v };
+    persist(() => Store.saveSettings(state.settings));
+    const top = root.scrollTop; renderSuperManager(); root.scrollTop = top;
+  });
+  root.addEventListener('keydown', e => { if (on() && e.key === 'Enter' && e.target.matches('tr[tabindex]')) e.target.click(); });
+  root.addEventListener('click', e => {
+    if (!on()) return;
+    const U = smUi(), b = e.target.closest('[data-sm-sel],[data-sm-edit],[data-sm-reset],[data-sm-real]'); if (!b) return;
+    const d = b.dataset;
+    if (d.smEdit) { e.stopPropagation(); openEditorFor(d.smEdit); return; }
+    if (d.smSel) U.sel = U.sel === d.smSel && b.tagName === 'TR' ? 'all' : d.smSel;
+    else if ('smReset' in d) Object.assign(U, { extraFn: 0, ret: null, fee: 0, age: null });
+    else if (d.smReal) U.real = d.smReal === '1';
+    const top = root.scrollTop; renderSuperManager(); root.scrollTop = top;
+  });
+}
+
 // task bar tools
 const TOOLS = {
   loans: { title: 'Loan Manager', icon: '🏦', blurb: 'Track every loan in one place: balances, rates, payoff dates and the interest still to pay.' },
   stocks: { title: 'Stocks', icon: '📈', blurb: 'Follow your share holdings, their value and gains alongside the rest of your money.' },
   cards: { title: 'Credit Card Manager', icon: '💳', blurb: 'Card balances, limits, payoff projections and spending analysis from CSV statements.' },
+  bills: { title: 'Bill Manager', icon: '🧾', blurb: 'Bill costs, due dates, savings plans and payment checks from bank statements.' },
+  insurance: { title: 'Insurance Manager', icon: '🛡️', blurb: 'Premiums, cover, excesses and renewal dates for every policy.' },
+  super: { title: 'Superannuation Manager', icon: '🦘', blurb: 'Super balances, contribution caps and a projection to retirement.' },
 };
 function renderTool(page) {
   if (page === 'loans') return renderLoanManager();
   if (page === 'cards') return renderCardManager();
+  if (page === 'bills') return renderBillManager();
+  if (page === 'insurance') return renderInsuranceManager();
+  if (page === 'super') return renderSuperManager();
   const t = TOOLS[page];
   $('#tools').innerHTML = `<div class="tool-empty">
     <div class="tool-ico" aria-hidden="true">${t.icon}</div>
@@ -2247,6 +3304,7 @@ function route() {
   const page = m ? 'master' : tm && TOOLS[tm[1]] ? tm[1] : /^#\/money/.test(location.hash) ? 'money' : 'home';
   if (m && m[1] && MD_SECTIONS[m[1]]) ui.md = m[1];
   if (page !== ui.page || m) { ui.editing = null; ui.flowDraft = null; }
+  if (page !== 'master' || (m && m[1] && m[1] !== 'bills')) ui.billDraft = null;
   if (ui.nextEdit) { ui.editing = ui.nextEdit.editing; ui.flowDraft = ui.nextEdit.flowDraft; ui.nextEdit = null; }
   // opening a section that sits inside a collapsed group expands that group
   const grp = MD_GROUPS.find(g => g.items.includes(ui.md));
@@ -2325,6 +3383,10 @@ function renderAll({ graph = true } = {}) {
   if (ui.page === 'home') renderSummary();
   if (ui.page === 'loans') renderLoanManager();
   if (ui.page === 'cards') renderCardManager();
+  if (ui.page === 'bills') renderBillManager();
+  if (ui.page === 'insurance') renderInsuranceManager();
+  if (ui.page === 'super') renderSuperManager();
+  renderBell();
   $('#currency').value = state.settings.currency;
   if (graph) G.update();
 }
@@ -2336,10 +3398,18 @@ function saveItem(kind, d, form) {
   const n = v => (v === '' || v == null ? null : Math.max(0, +v));
   let doc;
   switch (kind) {
-    case 'inflow': doc = { name: d.name.trim(), type: d.type, institution: d.institution.trim(), accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, balance: n(d.balance) }; break;
+    case 'inflow': {
+      doc = { name: d.name.trim(), type: d.type, institution: d.institution.trim(), accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, balance: n(d.balance) };
+      const sup = isSuperType(typeRec('inflow', d.type));
+      for (const k of ['superSalary', 'sgRate', 'sacrifice', 'personal', 'feePct', 'feeAdmin', 'insPremium', 'returnPct', 'birthYear', 'retireAge']) doc[k] = sup ? n(d[k]) : null;
+      break;
+    }
     case 'loan': doc = { name: d.name.trim(), type: d.type, lender: d.lender.trim(), accountNumber: (d.accountNumber || '').trim(), balance: n(d.balance), rate: n(d.rate), payment: n(d.payment), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay, autopayFrom: d.autopay ? d.autopayFrom || '' : '', term: n(d.term) }; break;
     case 'card': doc = { name: d.name.trim(), issuer: (d.issuer || '').trim(), network: d.network || '', accountNumber: (d.accountNumber || '').trim(), creditLimit: n(d.creditLimit), balance: n(d.balance), rate: n(d.rate), payment: n(d.payment), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay, autopayFrom: d.autopay ? d.autopayFrom || '' : '' }; break;
-    case 'bill': doc = { name: d.name.trim(), icon: d.icon || '🧾', categoryId: d.categoryId, accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay, autopayFrom: d.autopay ? d.autopayFrom || '' : '' }; break;
+    case 'bill': doc = { name: d.name.trim(), icon: d.icon || '🧾', categoryId: d.categoryId, accountNumber: (d.accountNumber || '').trim(), amount: n(d.amount), frequency: d.frequency, dueDay: n(d.dueDay), firstDue: d.firstDue || '', autopay: !!d.autopay, autopayFrom: d.autopay ? d.autopayFrom || '' : '', matchText: (d.matchText || '').trim() };
+      if (isInsCat(d.categoryId)) Object.assign(doc, { insType: d.insType || '', insurer: (d.insurer || '').trim(), cover: n(d.cover), excess: n(d.excess), renewal: d.renewal || '' });
+      else Object.assign(doc, { insType: '', insurer: '', cover: null, excess: null, renewal: '' });
+      break;
     case 'category': doc = { name: d.name.trim(), color: d.color, icon: d.icon || '🏷️' }; break;
     case 'inflowType': doc = { name: d.name.trim(), icon: d.icon || '💰', investment: !!d.investment }; break;
     case 'loanType': doc = { name: d.name.trim(), icon: d.icon || '📄' }; break;
@@ -2365,12 +3435,17 @@ function saveItem(kind, d, form) {
   }
   persist(() => Store.put(COLL[kind], saved));
   toast(ui.editing ? 'Saved' : `${cap1(KIND_LABEL[kind] || kind)} added`);
-  ui.editing = null; ui.flowDraft = null;
+  logActivity(ui.editing ? '✏️' : '➕', `${ui.editing ? 'Updated' : 'Added'} ${KIND_LABEL[kind] || kind} ${actName(kind, saved)}`, actLink(kind));
+  ui.editing = null; ui.flowDraft = null; ui.billDraft = null;
   renderAll();
   if (NODE_KINDS.includes(kind)) G.pulse(saved.id);
   if (kind === 'flow') G.pulse(saved.to);
 }
 
+const actName = (kind, x) => kind === 'flow'
+  ? `${findNode(x.from)?.item.name || '?'} → ${findNode(x.to)?.item.name || '?'} (${money(x.amount)} ${freqLabel(x.frequency)})`
+  : `"${x.name}"`;
+const actLink = kind => (SECTION_FOR_KIND[kind] ? '#/master/' + SECTION_FOR_KIND[kind] : kind === 'flow' ? '#/master/flows' : '#/master');
 function deleteItem(kind, id) {
   const coll = COLL[kind];
   const item = state[coll].find(x => x.id === id);
@@ -2403,6 +3478,11 @@ function deleteItem(kind, id) {
     moved.forEach(b => (b.categoryId = ''));
     if (moved.length) persist(() => Store.put('bills', moved));
   }
+  const bst = kind === 'inflow' ? (state.bankStatements || []).filter(s => s.accountId === id) : [];
+  if (bst.length && confirm(`Also delete the ${bst.length} bank statement${bst.length > 1 ? 's' : ''} uploaded for this account? Cancel keeps them, unlinked.`)) {
+    state.bankStatements = state.bankStatements.filter(s => s.accountId !== id);
+    persist(() => Store.remove('bankStatements', bst.map(s => s.id)));
+  }
   const stmts = kind === 'card' ? (state.statements || []).filter(s => s.cardId === id) : [];
   if (stmts.length && confirm(`Also delete the ${stmts.length} uploaded statement${stmts.length > 1 ? 's' : ''} for this card? Cancel keeps them, unlinked.`)) {
     state.statements = state.statements.filter(s => s.cardId !== id);
@@ -2412,6 +3492,7 @@ function deleteItem(kind, id) {
   if (ui.editing?.id === id) ui.editing = null;
   if (ui.selected === id) ui.selected = null;
   toast('Deleted');
+  logActivity('🗑️', `Deleted ${KIND_LABEL[kind] || kind} ${actName(kind, item)}`, actLink(kind));
   renderAll();
 }
 
@@ -2432,13 +3513,16 @@ function prefillFromTarget(form) {
 }
 
 async function replaceState(next, msg) {
+  // the activity log and read marker belong to the vault, not to the data being swapped in
+  next.activity = state?.activity || [];
+  next.settings = { ...next.settings, notifSeen: state?.settings?.notifSeen || '' };
   state = next;
   ui.editing = null; ui.selected = null; ui.flowDraft = null;
   await persist(() => Store.replaceAll(state));
   renderAll();
   G.relayout(true);
   if (ui.page === 'home') S.relayout(true);
-  if (msg) toast(msg);
+  if (msg) { toast(msg); logActivity('🔄', msg); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2501,6 +3585,8 @@ function wire() {
     const form = e.target.form;
     if (form?.dataset.form === 'flow' && e.target.name === 'to') prefillFromTarget(form);
     if (e.target.name === 'autopay') { const w = form?.querySelector('[data-autopay-from]'); if (w) w.hidden = !e.target.checked; }
+    if (form?.dataset.form === 'inflow' && e.target.name === 'type') { const w = form.querySelector('[data-super-only]'); if (w) w.hidden = !isSuperType(typeRec('inflow', e.target.value)); }
+    if (form?.dataset.form === 'bill' && e.target.name === 'categoryId') { const w = form.querySelector('[data-ins-only]'); if (w) w.hidden = !isInsCat(e.target.value); }
   });
   body.addEventListener('input', e => {
     if (e.target.dataset.role === 'ic-custom') {
@@ -2521,7 +3607,7 @@ function wire() {
           if (NODE_KINDS.includes(kind)) selectNode(id);
           break;
         case 'delete': deleteItem(kind, id); break;
-        case 'cancel': ui.editing = null; ui.flowDraft = null; renderPanel(); renderMaster(); break;
+        case 'cancel': ui.editing = null; ui.flowDraft = null; ui.billDraft = null; renderPanel(); renderMaster(); break;
         case 'restore-defaults': restoreDefaults(kind); break;
         case 'add-icon': addIcons($('.icon-add', body).value); break;
         case 'remove-icon': removeIcon(a.dataset.icon); break;
@@ -2579,6 +3665,10 @@ function wire() {
   $('#upcoming').addEventListener('click', onUpcomingClick);
   wireLoanManager();
   wireCardManager();
+  wireImporters();
+  wireInsuranceManager();
+  wireSuperManager();
+  wireNotifications();
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && isMobile() && ui.upDrawer && ui.page === 'home') setUpOpen(false); });
   if ('ResizeObserver' in window) {
     let ro, last = '';
@@ -2595,12 +3685,13 @@ function wire() {
     if (ui.page !== 'money') { history.pushState(null, '', '#/money'); route(); }
     setView(b.dataset.view);
   });
-  $('#btnMenu').onclick = () => $('#actions').classList.toggle('open');
+  $('#btnMenu').onclick = () => { $('#actions').classList.toggle('open'); if (!$('#notifPanel').hidden) setNotifOpen(false); };
   document.addEventListener('click', e => { if (!e.target.closest('#actions,#btnMenu')) $('#actions').classList.remove('open'); });
 
   $('#currency').onchange = e => {
     state.settings.currency = e.target.value;
     persist(() => Store.saveSettings(state.settings));
+    logActivity('💱', `Currency changed to ${e.target.value}`);
     renderAll();
   };
   const loadDemo = async () => {
@@ -2618,6 +3709,7 @@ function wire() {
     const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `trajectoryhub-backup-${new Date().toISOString().slice(0, 10)}.json` });
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 1000);
     toast('Encrypted backup downloaded');
+    logActivity('💾', 'Encrypted backup downloaded');
   };
   $('#fileImport').onchange = async e => {
     const file = e.target.files[0]; e.target.value = '';
@@ -2638,7 +3730,7 @@ function wire() {
   ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach(ev => document.addEventListener(ev, bump, { passive: true }));
   bump();
 
-  let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (!isMobile()) setView('map'); if (ui.page === 'home') S.resize(); else if (ui.page === 'loans') renderLoanManager(); else if (ui.page === 'cards') renderCardManager(); else G.resize(); }, 150); });
+  let rt; window.addEventListener('resize', () => { clearTimeout(rt); rt = setTimeout(() => { if (!isMobile()) setView('map'); if (ui.page === 'home') S.resize(); else if (ui.page === 'loans') renderLoanManager(); else if (ui.page === 'cards') renderCardManager(); else if (ui.page === 'bills') renderBillManager(); else if (ui.page === 'insurance') renderInsuranceManager(); else if (ui.page === 'super') renderSuperManager(); else G.resize(); }, 150); });
 }
 
 /* ------------------------------------------------------------------ */
@@ -3481,7 +4573,7 @@ function migrateCards(s) {
   return { moved, dropType };
 }
 function sortByCreation(s) {
-  for (const c of ['inflows', 'loans', 'cards', 'bills', 'flows', 'categories', 'inflowTypes', 'loanTypes', 'frequencies', 'statements']) {
+  for (const c of ['inflows', 'loans', 'cards', 'bills', 'flows', 'categories', 'inflowTypes', 'loanTypes', 'frequencies', 'statements', 'bankStatements']) {
     if (!Array.isArray(s[c])) continue;
     const key = d => {
       if (typeof d.createdAt === 'number') return d.createdAt;
@@ -3490,6 +4582,7 @@ function sortByCreation(s) {
     };
     s[c].sort((x, y) => key(x) - key(y));
   }
+  if (Array.isArray(s.activity)) s.activity.sort((x, y) => (x.at < y.at ? -1 : x.at > y.at ? 1 : 0));
   return s;
 }
 function lockVault(msg) {
@@ -3498,6 +4591,7 @@ function lockVault(msg) {
   ui.selected = null; ui.editing = null;
   G.reset(); S.reset(); ui.expanded.clear();
   $('#tabBody').innerHTML = ''; $('#stats').innerHTML = '';
+  $('#notifPanel').hidden = true; renderBell();
   showVault('unlock', msg);
 }
 async function onVaultSubmit(e) {
@@ -3530,6 +4624,15 @@ async function onVaultSubmit(e) {
           if (mig.dropType) await Store.remove('loanTypes', 'credit');
         });
         if (docs.length) toast(`Moved ${docs.length} credit card${docs.length > 1 ? 's' : ''} from Loans to Credit cards`);
+        if (docs.length) logActivity('💳', `Moved ${docs.length} credit card${docs.length > 1 ? 's' : ''} from Loans to Credit cards`, '#/master/cards');
+      }
+      // vaults made before the Superannuation Manager get the Superannuation account type once
+      if (!state.settings.superType && state.inflowTypes?.length) {
+        state.settings.superType = true; persist(() => Store.saveSettings(state.settings));
+        if (!state.inflowTypes.some(t => t.id === 'super')) {
+          const ty = { id: 'super', name: 'Superannuation', icon: '🦘', createdAt: Date.now() };
+          state.inflowTypes.push(ty); persist(() => Store.put('inflowTypes', ty));
+        }
       }
       for (const c of ['inflowTypes', 'loanTypes', 'frequencies']) {
         if (!state[c]?.length) { state[c] = base[c]; const docs = state[c]; persist(() => Store.put(c, docs)); }
@@ -3538,6 +4641,7 @@ async function onVaultSubmit(e) {
     }
     $('#vaultPass').value = ''; $('#vaultConfirm').value = '';
     document.body.classList.remove('locked');
+    logActivity('🔓', vaultMode === 'create' ? 'Vault created' : 'Vault unlocked');
     renderAll();
     route();
     if (isMobile()) setView('map');
@@ -3564,7 +4668,10 @@ function demoData() {
   const chk = I('Main Checking', 'checking', 0, 'monthly', 'Local Credit Union', 8450);
   const sav = I('High-Yield Savings', 'savings', 45, 'monthly', 'Online bank', 21800);
   I('Index Fund Brokerage', 'investment', 85, 'monthly', 'Brokerage', 64300);
-  I('401(k) Retirement', 'pension', 0, 'monthly', 'Employer plan', 118500);
+  const sup = I('Super Fund', 'super', 0, 'monthly', 'Industry fund · Balanced', 118500);
+  const psup = I('Partner Super', 'super', 0, 'monthly', 'Retail fund · Growth', 46200);
+  Object.assign(s.inflows.find(i => i.id === sup), { superSalary: 98000, sgRate: 12, sacrifice: 4000, personal: 0, feePct: 0.65, feeAdmin: 52, insPremium: 610, returnPct: 7, birthYear: t.getFullYear() - 38, retireAge: 67 });
+  Object.assign(s.inflows.find(i => i.id === psup), { superSalary: 64000, sgRate: 12, sacrifice: 0, personal: 1000, feePct: 1.1, feeAdmin: 78, insPremium: 340, returnPct: 7.5, birthYear: t.getFullYear() - 35, retireAge: 65 });
   const fre = I('Freelance Design', 'freelance', 1400, 'monthly');
   const rent = I('Maple St Rental', 'rental', 1950, 'monthly');
 
@@ -3589,6 +4696,13 @@ function demoData() {
   const day = B('Daycare', '👶', 'Education', 1100, 'monthly', 1);
   const tax = B('Property Tax', '🏛️', 'Taxes', 4800, 'annual', 30, false);
   const fuel = B('Fuel', '⛽', 'Transportation', 60, 'weekly', null, false);
+  const hlth = B('Health Insurance', '🩺', 'Insurance', 268, 'monthly', 15);
+  const life = B('Life Insurance', '🕊️', 'Insurance', 46, 'monthly', 20);
+  const pol = (id, o) => Object.assign(s.bills.find(b => b.id === id), o);
+  pol(ains, { insType: 'car', insurer: 'SafeDrive', cover: 32000, excess: 800, renewal: ymd(6, 1), accountNumber: 'SD-4471902' });
+  pol(hins, { insType: 'home', insurer: 'HomeSafe', cover: 720000, excess: 1000, accountNumber: 'HS-88310' });
+  pol(hlth, { insType: 'health', insurer: 'Harbour Health', cover: null, excess: 500, renewal: ymd(1, 1), accountNumber: 'HH-20577' });
+  pol(life, { insType: 'life', insurer: 'Everguard Life', cover: 850000, excess: null, renewal: ymd(5, 20), accountNumber: 'EG-9031' });
 
   due(water, ymd(0, 18)); due(ains, ymd(0, 1)); due(hins, ymd(2, 1)); due(tax, ymd(0, 28)); due(groc, ymd(0, 5)); due(fuel, ymd(0, 3));
 
@@ -3599,12 +4713,13 @@ function demoData() {
   F(fre, stu, 310); F(fre, cc, 250); F(fre, tv, 32); F(fre, music, 11); F(fre, gym, 45); F(fre, fuel, 40, 'weekly');
   F(rent, rmort, 1240); F(rent, ains, 780, 'semiannual');
   F(sav, tax, 200, 'monthly', 'Partial — saving up');
-  F(chk, tcard, 120);
+  F(chk, tcard, 120); F(chk, hlth, 268); F(chk, life, 46);
   // autopays come out of the account whose flow funds them (else the main checking account)
   for (const c of ['loans', 'cards', 'bills']) for (const x of s[c]) if (x.autopay) x.autopayFrom = s.flows.find(f => f.to === x.id)?.from || chk;
   const t0 = Date.now();
   ['inflows', 'loans', 'cards', 'bills', 'flows'].forEach(c => s[c].forEach((d, i) => (d.createdAt = t0 + i)));
   s.statements = demoStatements(cc, tcard);
+  s.bankStatements = [demoBankStatement(s, chk)];
   return s;
 }
 

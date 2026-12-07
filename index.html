@@ -57,12 +57,17 @@
       <a href="#/master" data-page="master">⚙ Master Data</a>
     </nav>
     <div class="stats" id="stats"></div>
+    <button class="btn ghost sm bell-btn" id="btnBell" type="button" aria-label="Notifications" aria-haspopup="true" aria-expanded="false" aria-controls="notifPanel" hidden>🔔<span class="bell-n" hidden>0</span></button>
+    <div class="notif-panel" id="notifPanel" role="dialog" aria-label="Notifications" hidden></div>
     <button class="btn ghost sm menu-btn" id="btnMenu" aria-label="Menu">☰</button>
     <div class="actions" id="actions">
       <div class="menu-tools">
         <a href="#/loans" data-page="loans" class="btn ghost sm">🏦 Loan Manager</a>
         <a href="#/stocks" data-page="stocks" class="btn ghost sm">📈 Stocks</a>
         <a href="#/cards" data-page="cards" class="btn ghost sm">💳 Credit Card Manager</a>
+        <a href="#/bills" data-page="bills" class="btn ghost sm">🧾 Bill Manager</a>
+        <a href="#/insurance" data-page="insurance" class="btn ghost sm">🛡️ Insurance Manager</a>
+        <a href="#/super" data-page="super" class="btn ghost sm">🦘 Superannuation Manager</a>
       </div>
       <select id="currency" class="btn ghost sm" title="Currency">
         <option selected>AUD</option><option>USD</option><option>EUR</option><option>GBP</option>
@@ -81,6 +86,9 @@
     <a href="#/loans" data-page="loans"><span class="tb-ico" aria-hidden="true">🏦</span><span class="tb-label">Loan Manager</span></a>
     <a href="#/stocks" data-page="stocks"><span class="tb-ico" aria-hidden="true">📈</span><span class="tb-label">Stocks</span></a>
     <a href="#/cards" data-page="cards"><span class="tb-ico" aria-hidden="true">💳</span><span class="tb-label">Credit Card Manager</span></a>
+    <a href="#/bills" data-page="bills"><span class="tb-ico" aria-hidden="true">🧾</span><span class="tb-label">Bill Manager</span></a>
+    <a href="#/insurance" data-page="insurance"><span class="tb-ico" aria-hidden="true">🛡️</span><span class="tb-label">Insurance Manager</span></a>
+    <a href="#/super" data-page="super"><span class="tb-ico" aria-hidden="true">🦘</span><span class="tb-label">Super­annuation</span></a>
   </nav>
 
   <main class="layout">

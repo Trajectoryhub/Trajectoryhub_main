@@ -35,7 +35,7 @@ ROOT = os.path.dirname(os.path.abspath(__file__))
 DATABASE_URL = os.environ.get('DATABASE_URL', 'postgresql://postgres@localhost:5432/trajectoryhub')
 STATIC = {'/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/styles.css': 'styles.css'}
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8'}
-COLLECTIONS = {'inflows', 'loans', 'cards', 'bills', 'categories', 'flows', 'inflowTypes', 'loanTypes', 'frequencies', 'statements', 'meta'}
+COLLECTIONS = {'inflows', 'loans', 'cards', 'bills', 'categories', 'flows', 'inflowTypes', 'loanTypes', 'frequencies', 'statements', 'bankStatements', 'activity', 'meta'}
 MAX_BODY = 25 * 1024 * 1024
 ID_RE = re.compile(r'^[A-Za-z0-9_.:-]{1,100}$')
 B64_RE = re.compile(r'^[A-Za-z0-9+/=]{1,20000000}$')
