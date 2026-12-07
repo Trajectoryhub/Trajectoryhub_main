@@ -5,9 +5,35 @@
 ## Features
 
 - **Inflow accounts**: payroll, checking, savings, business, rental, investments and more, each with an amount and frequency.
-- **Loans**: 16 types (mortgage, auto, student, credit card, HELOC, SBA, BNPL…). Each loan stores balance, APR, payment, frequency, due day and term, and shows a payoff estimate.
+- **Loans**: 15 types (mortgage, auto, student, HELOC, SBA, BNPL…). Each loan stores balance, APR, payment, frequency, due day and term, and shows a payoff estimate.
+- **Credit cards** have their own Master Data section (Records → Credit cards). Add as many cards as you like, each with issuer, network, card number, credit limit, balance, purchase APR, repayment, due day and autopay.
+  - Cards can be funded by flows like loans and bills. They appear on both maps (gold card-shaped nodes, grouped as "Credit cards" on Home), in the Money Map's Cards tab, in upcoming payments and in Reserved cash.
+  - Vaults that stored cards as loans of type Credit Card are moved over automatically on the next unlock, keeping the same ids so flows, statements and planned APR changes stay linked. The Credit Card loan type is removed.
+- **Autopay account:** when Autopay is ticked on a loan, credit card or bill, choose the inflow account it comes out of. It shows on the record, in upcoming payments ("from …") and in map tooltips, and **Fund** pre-selects that account. Deleting the account clears the link.
 - **Bills**: emoji icons and categories.
-- **Task bar** (left edge): **🏦 Loan Manager**, **📈 Stocks** and **💳 Credit Card Manager**. Each opens its own page (`#/loans`, `#/stocks`, `#/cards`); for now they are placeholders. On phones they're at the top of the ☰ menu.
+- **Task bar** (left edge): **🏦 Loan Manager**, **📈 Stocks** and **💳 Credit Card Manager** (`#/loans`, `#/stocks`, `#/cards`). On phones they're at the top of the ☰ menu. Stocks is a placeholder for now.
+- **Loan Manager** projects every loan from Master Data (credit cards excluded) on a **fortnightly** basis.
+  - **Calculation:** 26 repayments a year, with interest charged daily: balance × rate ÷ 365 × 14 days. A repayment entered at another frequency is converted to the same yearly total, or optionally to half the monthly amount.
+  - **Portfolio:** total owed, repayments per fortnight, weighted rate, interest still to pay, debt-free date and next repayment.
+  - **Charts and strategies:** a stacked debt-balance projection, and payoff strategies (repayments only vs avalanche vs snowball) with an optional extra amount each fortnight.
+  - **Loans at a glance:** one row per loan with balance, rate, repayment, next repayment, payoff date, repayments left, interest to go and share of total debt.
+  - **Per-loan what-ifs:** extra repayment each fortnight, a one-off lump sum, an offset account balance and a rate stress test (−2% to +5%). Results show payoff date, interest, savings against the baseline, and plain-language insights.
+  - **More per-loan projections:** balance and rate charts, principal vs interest by year, a stress-test table (with the repayment needed to keep today's payoff date) and an extra-repayment table. Click a row in either table to apply it.
+  - **Amortization schedule:** every fortnightly repayment, grouped by year, with CSV export.
+  - **Interest rate changes:** change the rate on any repayment, or add a planned change by date. A change applies from that repayment until the next change, and is saved with the loan (encrypted).
+- **Credit Card Manager** works like the Loan Manager for the cards in Master Data → Credit cards, using the same fortnightly engine.
+  - **Portfolio:** card balances, total limit and available credit, utilisation (green under 30%, amber under 50%), repayments per fortnight, weighted APR, interest still to pay and the date all cards are cleared.
+  - **Charts and strategies:** a stacked balance projection, and avalanche vs snowball across cards with an optional extra amount.
+  - **Per-card what-ifs:** your repayment or **minimum only** (2–5% of the balance or $25 a month), an extra repayment, a lump sum, **new purchases each fortnight** (one click fills in the average from your statements), an APR stress test, and a **balance transfer** (promo months, promo rate and fee).
+  - **Repayment options table:** minimum only, your repayment, and what it takes to clear the card in 6, 12, 24 or 36 months. Click a row to use it.
+  - Insights cover the minimum-payment trap, getting under 30% utilisation, whether a balance transfer pays off after its fee, and what ongoing spending does to the payoff date. The same planned APR changes, per-repayment rate edits and CSV schedule export as loans are available.
+  - **Spending analysis from CSV statements:** drop or choose a bank CSV export. The importer detects the delimiter, header row, date order (day/month by default), the date, description and amount columns (or separate debit and credit columns), and which sign means a purchase, including CR/DR suffixes. You can adjust the mapping and preview before importing, and link the statement to a card.
+    - After import, the new statement is analysed straight away: total spent vs the previous period, per day, average purchase, payments, interest and fees, largest purchase.
+    - Then a category donut and table (with change vs before), spending over time stacked by category, a day-of-week pattern, top merchants, and **recurring charges and subscriptions** with their yearly cost.
+    - Possible duplicate charges and unusually large purchases are flagged.
+    - Filter by card and by statement or month. Search the transactions and **re-categorise a merchant** (remembered for future uploads).
+    - Overlapping statements are de-duplicated. Statements are stored encrypted like everything else, and can be deleted.
+  - **Load demo** includes two cards and five sample statements. `samples/sample_card_statement.csv` is a sample bank export for trying the upload.
 - **Top bar** (in AUD by default; change it with the currency menu):
   - **Cash in Hand**: the total current balance of your inflow accounts, not counting investment accounts. It shows how much is left after the payments still due this month, and turns red if you're short.
   - **Reserved cash for this month**: every loan and bill payment scheduled this month (mortgage, utilities, insurance…), and how much of that is still due.
@@ -46,7 +72,7 @@
 - Data is stored in **PostgreSQL**. `server.py` serves the site and a small JSON API. The browser can't talk to PostgreSQL directly.
 - There are two tables:
   - `vault`: one row holding the salt, the iteration count, an encrypted check value and a SHA-256 hash of the API token.
-  - `documents`: one row per record, keyed by `(collection, id)`, holding only `iv` and `ct` (ciphertext). Collections are `inflows`, `loans`, `bills`, `flows`, `categories`, `inflowTypes`, `loanTypes`, `frequencies` and `meta` (settings).
+  - `documents`: one row per record, keyed by `(collection, id)`, holding only `iv` and `ct` (ciphertext). Collections are `inflows`, `loans`, `cards`, `bills`, `flows`, `categories`, `inflowTypes`, `loanTypes`, `frequencies`, `statements` (uploaded card statements) and `meta` (settings).
 - **Encryption happens in the browser.** Every document is encrypted with **AES-256-GCM** before it is sent, so neither the server nor PostgreSQL ever sees your data, passphrase or key.
   - The collection name and id are bound to each record as authenticated data, so records can't be swapped around without detection.
 - **Key and token.** One **PBKDF2-SHA256 (310,000 iterations)** run over your passphrase and a random salt gives 64 bytes. The first 32 are the encryption key, kept only in memory. The other 32 are the API token.
