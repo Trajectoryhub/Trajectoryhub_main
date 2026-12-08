@@ -94,7 +94,11 @@
     document.head.appendChild(s);
   }
 
+  if (params.get('reason') === 'idle') {
+    const e = $('#signin .err'); e.textContent = 'You were signed out after a period of inactivity.'; e.classList.add('note');
+  }
   call('status').then(s => {
+    if (s.idleMinutes) $('#foot').textContent = `🔒\u00a0 You're signed out after ${s.idleMinutes} minute${s.idleMinutes === 1 ? '' : 's'} without activity.`;
     if (s.user) return location.replace(next);
     show(s.setup ? (s.canSetup ? 'setup1' : 'notlocal') : 'signin');
   }).catch(e => { show('signin'); $('#signin .err').textContent = e.message; });

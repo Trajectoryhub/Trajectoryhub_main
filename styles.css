@@ -960,3 +960,8 @@ a.np-item:hover { background: rgba(255,255,255,.04); }
 .st-preview { margin-top: 14px; border: 1px solid var(--line-soft); border-radius: 12px; padding: 12px 14px; }
 .st-preview-h { display: flex; justify-content: space-between; align-items: center; margin-bottom: 8px; font-size: 13px; }
 .st-subj { font-weight: 600; font-size: 13.5px; margin-bottom: 4px; overflow-wrap: anywhere; }
+
+/* which portfolio this is (Australia / India) */
+.vault-region { display: inline-block; margin-bottom: 10px; padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
+  background: rgba(142,162,255,.14); color: var(--accent); }
+body[data-region="IN"] .brand h1 { background: linear-gradient(90deg, #ff9f43, #e8ecff 55%, #34d399); -webkit-background-clip: text; background-clip: text; color: transparent; }

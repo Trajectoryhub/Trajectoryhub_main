@@ -5,10 +5,11 @@
 ## Sign-in
 
 - Every page needs you to sign in first, at `/login`. You sign in with a **username and the 6-digit code from Google Authenticator** (or any authenticator app: Microsoft Authenticator, 1Password, Authy…). There's no password; the code changes every 30 seconds.
-- **First time:** open http://localhost:8642 **on the Mac running the server** (setup is refused from other devices, so nobody else on your network can claim the site). Pick a username, scan the QR code with Google Authenticator, and type the code it shows. There's only one account.
-- A session lasts **12 hours**, then you sign in again. **Sign out** is at the top right of the app list and in Trajectory Hub's ☰ menu. Signing in doesn't unlock the vault: Trajectory Hub still asks for your vault passphrase.
+- **First time:** open http://localhost:8642 **on the Mac running the server** (setup is refused from other devices, so nobody else on your network can claim the site). Pick a username, scan the QR code with Google Authenticator, and type the code it shows. That first account is the **administrator**; add other people in Administration.
+- **Inactivity:** you're signed out after **15 minutes** without activity (clicks, typing, scrolling in any open tab). A minute before, a bar counts down with a **Stay signed in** button. The server enforces the same limit, so a page left open on another device can't be used later. A sign-in also ends after **12 hours** at most. Both limits can be changed in Administration → Settings (or set `TRAJECTORYHUB_IDLE_MINUTES` for the default).
+- Each portfolio still locks its vault after 15 minutes without activity. **Sign out** is at the top right of the app list and in Trajectory Hub's ☰ menu. Signing in doesn't unlock the vault: Trajectory Hub still asks for your vault passphrase.
 - Each code works once. After 5 wrong codes, sign-in is paused with a growing delay.
-- **Lost your phone?** Remove the account, then set it up again on this Mac:
+- **Lost your phone?** An administrator can give you a new authenticator (Administration → Users → Reset authenticator). If every administrator is locked out, remove all accounts and set one up again on this Mac (portfolio data is kept):
 
 ```bash
 .venv/bin/python server.py --reset-login
@@ -16,12 +17,30 @@
 
 - The QR code is drawn in your browser (the `qrcode-generator` library, loaded from jsDelivr only during setup and checked against a fixed hash). The authenticator key is stored in the `users` table; sessions are in `sessions` (only a hash of each session token is kept).
 
+## Administration
+
+`/admin` (🛠️ Administration on the app list) is for administrators only.
+
+- **Overview:** users, who's signed in, sign-ins and failed attempts in the last 24 hours, each portfolio's vault and email queue, the email server and the sign-in rules.
+- **Users:** add people (each gets their own QR code to scan, shown once), make them an administrator or a member, and choose which apps each may open: Trajectory Hub (Australia), Trajectory Hub (India) and Stock Analyzer. The app list only shows what they may open, and the server refuses the rest. You can also reset someone's authenticator (new phone), sign them out everywhere, disable or delete them. You can't remove your own admin access, and there's always at least one active administrator.
+- **Sessions:** everyone signed in now, with device, IP address and last activity; end any session.
+- **Sign-in log:** every sign-in, failed attempt (wrong code, disabled account, lock-out), sign-out, inactivity sign-out, vault unlock, wrong vault passphrase, passphrase change, vault created or erased, and every change made in Administration, with time, user, portfolio, IP address and device. Filter it, page back, or download a CSV. Kept for a year (table `auth_log`).
+- **Portfolios & passphrases:** when each vault was created and its passphrase last changed, record counts, **Change passphrase** (opens that portfolio's Settings) and **Erase vault** (type ERASE; for a lost passphrase, then restore a backup).
+- **Settings:** the inactivity limit and the longest sign-in.
+
+People who may open a portfolio share its data, and still need its vault passphrase.
+
+**Changing a vault passphrase:** open the portfolio, ⚙ Settings → **Vault passphrase**. Enter the current one and the new one: everything is re-encrypted in your browser with the new passphrase and swapped in on the server in one step, so the server never sees either. Backups made before the change still need the old passphrase to restore, so make a fresh backup afterwards.
+
 ## Pages
 
 - `/` is the **app launcher**: a card for each app, with a picture and caption.
-  - **Trajectory Hub** opens the app at `/hub` (`hub.html`). Old links such as `/#/cards` are sent on to `/hub#/cards`. The Trajectory Hub logo in its top bar goes back to the launcher.
+  - **Trajectory Hub (Australia)** opens your Australian portfolio at `/hub` (`hub.html`), in AUD. Old links such as `/#/cards` are sent on to `/hub#/cards`. The Trajectory Hub logo in its top bar goes back to the launcher.
+  - **Trajectory Hub (India)** opens your Indian portfolio at `/india/`: the same app, minus the Superannuation Manager, kept completely separate. It has its **own database** (`trajectoryhub_india`), its own vault and passphrase, its own settings and email alerts. Amounts are in rupees with Indian grouping (₹12,34,567; compact ₹2.37L, ₹1.2Cr). The unlock screen says which portfolio you're opening.
+  - Both portfolios run from one copy of the code (`app.js` works out which one it is from the address), so a fix or new feature reaches both. The **Superannuation Manager is Australia only**: the India portfolio has no Superannuation page, menu item, account type, super reminders or super email rule, and its demo data has no super accounts.
   - **Stock Analyzer** opens `/stocks` (`stocks.html`), a coming-soon page for now.
 - The launcher and Stock Analyzer pages share `home.css`; their pictures are in `img/`.
+- The India database is created on first run, next to the main one. Set `DATABASE_URL_INDIA` to put it elsewhere. Backups are per portfolio: use **Backup** in each one. Erasing one portfolio's vault doesn't touch the other.
 
 ## Features
 
@@ -128,17 +147,25 @@
   - `vault`: one row holding the salt, the iteration count, an encrypted check value and a SHA-256 hash of the API token.
   - `documents`: one row per record, keyed by `(collection, id)`, holding only `iv` and `ct` (ciphertext). Collections are `inflows`, `loans`, `cards`, `bills`, `flows`, `categories`, `inflowTypes`, `loanTypes`, `frequencies`, `statements` (uploaded card statements), `bankStatements` (uploaded bank account statements), `activity` (the notification log) and `meta` (settings).
   - `mail_queue`: email alerts waiting to be sent, and the sent log. Only used if you turn on email alerts; unlike the other tables, these are plain text.
-  - `users` and `sessions`: the sign-in account and signed-in sessions (see Sign-in).
+  - `users`, `sessions`, `auth_log` and `app_settings`: sign-in accounts (with role and allowed apps), signed-in sessions, the sign-in log and site settings (see Sign-in and Administration).
 - **Encryption happens in the browser.** Every document is encrypted with **AES-256-GCM** before it is sent, so neither the server nor PostgreSQL ever sees your data, passphrase or key.
   - The collection name and id are bound to each record as authenticated data, so records can't be swapped around without detection.
 - **Key and token.** One **PBKDF2-SHA256 (310,000 iterations)** run over your passphrase and a random salt gives 64 bytes. The first 32 are the encryption key, kept only in memory. The other 32 are the API token.
   - The server stores only a hash of the token, and rejects any read or write without the right token.
   - After 5 wrong passphrases from one address, that address is locked out for a growing delay.
-- **Erase vault** without the passphrase works only from the server machine itself.
+- **Erase vault** without the passphrase works only for an administrator, on the server machine itself (or from Administration). Everyone else needs the passphrase.
 - **Moving from the old browser storage:** if this browser still holds a vault from the IndexedDB version and the database is empty, the first unlock copies its records into PostgreSQL. They move as ciphertext, with nothing decrypted. Once the server returns every record, the browser copy is deleted.
 - The vault **auto-locks after 15 minutes** of inactivity. **🔒** (next to the bell) locks it at any time.
 - **Backup** downloads an encrypted file. **Restore** imports one; a backup made with a different passphrase asks for that passphrase.
 - **There is no recovery.** If you forget the passphrase, the data cannot be decrypted.
+
+## Security
+
+- **Browser protections.** Every page is sent with a strict Content Security Policy (only this site's own scripts, plus d3 and the QR-code library from jsDelivr pinned to an exact version and checked with a Subresource Integrity hash), `X-Frame-Options: DENY` (no framing or clickjacking), `Permissions-Policy` (no camera, microphone or location), `Referrer-Policy: no-referrer` and `X-Content-Type-Options: nosniff`. The sign-in cookie is `HttpOnly` and `SameSite=Lax` (and `Secure` over HTTPS). API writes need a custom header, so other sites can't forge them.
+- **Everything you type is shown as text**, never as HTML, including names, imported statement descriptions and the sign-in log.
+- **Limits.** Wrong sign-in codes and wrong vault passphrases lock out with a growing delay; codes can't be reused; test emails are limited to 5 every 10 minutes per user; request bodies are capped at 25 MB.
+- **Resilience.** Connections that stall are dropped after 30 seconds. Database connections are pooled, at most 20 per portfolio database (`TRAJECTORYHUB_DB_POOL` to change); a burst of requests queues briefly instead of exhausting PostgreSQL. Over HTTPS, each connection's TLS handshake happens in its own thread, so one stalled client can't hold up everyone else.
+- **Known limits (by design):** sign-in is username + authenticator code (no password); the authenticator secrets and queued alert emails are stored unencrypted in the database, so protect database access; HSTS isn't sent because the HTTPS certificate is self-signed for your network.
 
 ## Run it
 

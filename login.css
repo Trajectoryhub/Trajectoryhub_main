@@ -90,3 +90,4 @@ code { font-family: 'IBM Plex Mono', ui-monospace, monospace; }
   .aurora, .flow, .card, .shake, .stars i { animation: none !important; }
   .sparks { display: none; }
 }
+.err.note { color: #fbbf24; }

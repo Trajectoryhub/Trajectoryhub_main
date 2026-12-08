@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 480 300" role="img" aria-label="Money flowing from salary and savings to loans, cards and bills, in rupees">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#3a1f12"/><stop offset=".55" stop-color="#16214a"/><stop offset="1" stop-color="#0b3326"/></linearGradient>
+    <linearGradient id="fa" x1="0" x2="1"><stop offset="0" stop-color="#ff9f43"/><stop offset="1" stop-color="#fb7185"/></linearGradient>
+    <linearGradient id="fb" x1="0" x2="1"><stop offset="0" stop-color="#ff9f43"/><stop offset="1" stop-color="#60a5fa"/></linearGradient>
+    <linearGradient id="fc" x1="0" x2="1"><stop offset="0" stop-color="#22c55e"/><stop offset="1" stop-color="#fbbf24"/></linearGradient>
+  </defs>
+  <rect width="480" height="300" fill="url(#bg)"/>
+  <g fill="none" stroke="#ffffff" stroke-opacity=".07" stroke-width="1.2">
+    <circle cx="240" cy="150" r="46"/><circle cx="240" cy="150" r="6"/>
+    <path d="M240 104V196M194 150H286M207 117L273 183M273 117L207 183"/>
+  </g>
+  <g fill="none" stroke-linecap="round" opacity=".88">
+    <path d="M120 100 C230 100 250 70 360 70" stroke="url(#fa)" stroke-width="14"/>
+    <path d="M120 110 C230 110 250 150 360 150" stroke="url(#fb)" stroke-width="9"/>
+    <path d="M120 200 C230 200 250 150 360 150" stroke="url(#fc)" stroke-width="7"/>
+    <path d="M120 210 C230 210 250 230 360 230" stroke="url(#fc)" stroke-width="11"/>
+  </g>
+  <rect x="70" y="72" width="54" height="66" rx="12" fill="#ff9f43"/>
+  <rect x="70" y="176" width="54" height="56" rx="12" fill="#22c55e"/>
+  <rect x="356" y="48" width="54" height="44" rx="12" fill="#fb7185"/>
+  <rect x="356" y="128" width="54" height="44" rx="12" fill="#60a5fa"/>
+  <rect x="356" y="208" width="54" height="44" rx="12" fill="#fbbf24"/>
+  <g font-family="Sora, system-ui, sans-serif" font-size="11" font-weight="600" fill="#0b1020" text-anchor="middle">
+    <text x="97" y="104">PAY</text><text x="97" y="122" font-size="16">₹</text><text x="97" y="208">SAVE</text>
+    <text x="383" y="74">LOAN</text><text x="383" y="154">CARD</text><text x="383" y="234">BILLS</text>
+  </g>
+</svg>

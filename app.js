@@ -8,6 +8,13 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 
+// The same app runs two separate portfolios: Australia at /hub and India at /india/ (its own database).
+const REGION = /^\/india(\/|$)/.test(location.pathname) ? 'IN' : 'AU';
+const APP_NAME = REGION === 'IN' ? 'Trajectory Hub (India)' : 'Trajectory Hub (Australia)';
+const BASE_CURRENCY = REGION === 'IN' ? 'INR' : 'AUD';
+// the Superannuation Manager (Australian super rules) is only part of the Australian portfolio
+const SUPER_ON = REGION === 'AU';
+
 /* ------------------------------------------------------------------ */
 /* Reference data                                                      */
 /* ------------------------------------------------------------------ */
@@ -25,7 +32,7 @@ const DEFAULT_INFLOW_TYPES = [
   ['investment', 'Investments / Dividends', '📊'], ['pension', 'Pension / Retirement', '🌅'],
   ['benefits', 'Government Benefits', '🏛️'], ['side', 'Side Hustle', '⚡'],
   ['gift', 'Gifts / Support', '🎁'], ['super', 'Superannuation', '🦘'], ['other', 'Other', '💰'],
-];
+].filter(t => SUPER_ON || t[0] !== 'super');
 // inflow types whose account balances count as Investments (until the user sets the flag themselves)
 const INVEST_TYPES = new Set(['investment', 'pension', 'super']);
 const isInvestType = t => (typeof t?.investment === 'boolean' ? t.investment : INVEST_TYPES.has(t?.id));
@@ -77,7 +84,7 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const emptyState = () => ({
   inflows: [], loans: [], cards: [], bills: [], flows: [], statements: [], bankStatements: [], activity: [],
   categories: defaultCategories(), inflowTypes: seedTypes(DEFAULT_INFLOW_TYPES), loanTypes: seedTypes(DEFAULT_LOAN_TYPES),
-  frequencies: seedFrequencies(), settings: { currency: 'AUD', icons: [...DEFAULT_ICONS] },
+  frequencies: seedFrequencies(), settings: { currency: BASE_CURRENCY, icons: [...DEFAULT_ICONS] },
 });
 const COLL = { inflow: 'inflows', loan: 'loans', card: 'cards', bill: 'bills', category: 'categories', flow: 'flows',
   inflowType: 'inflowTypes', loanType: 'loanTypes', frequency: 'frequencies' };
@@ -107,8 +114,8 @@ const Store = (() => {
   };
   const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
 
-  async function api(method, path, body) {
-    const headers = { 'X-Requested-With': 'trajectoryhub' };
+  async function api(method, path, body, extra = {}) {
+    const headers = { 'X-Requested-With': 'trajectoryhub', ...extra };
     if (token) headers.Authorization = 'Bearer ' + token;
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     let r;
@@ -147,7 +154,7 @@ const Store = (() => {
   /* ---- one-time import of a vault that still lives in this browser's IndexedDB ---- */
   const idbReq = r => new Promise((res, rej) => { r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); });
   async function legacyOpen() {
-    if (!window.indexedDB) return null;
+    if (!window.indexedDB || REGION !== 'AU') return null;
     if (indexedDB.databases && !(await indexedDB.databases()).some(d => d.name === LEGACY_DB)) return null;
     const db = await new Promise((res, rej) => {
       const r = indexedDB.open(LEGACY_DB);
@@ -173,6 +180,7 @@ const Store = (() => {
     return docs;
   }
   function legacyDelete() {
+    if (REGION !== 'AU') return Promise.resolve();
     return new Promise(res => { const r = indexedDB.deleteDatabase(LEGACY_DB); r.onsuccess = r.onerror = r.onblocked = () => res(); });
   }
 
@@ -211,7 +219,7 @@ const Store = (() => {
       const { k, t } = await derive(pass, unb64(meta.salt), meta.iter);
       token = t;
       let data;
-      try { data = await api('GET', 'data'); }
+      try { data = await api('GET', 'data', undefined, { 'X-Vault-Unlock': '1' }); }
       catch (e) { token = null; if (e.status === 401) return false; throw e; }
       if (!(await checkOk(k, data.check))) { token = null; return false; }
       key = k; preload = data;
@@ -224,7 +232,7 @@ const Store = (() => {
       preload = null;
       const out = {};
       for (const c of COLLECTIONS) out[c] = await Promise.all((data.collections[c] || []).map(r => open_(key, r, `${c}:${r.id}`)));
-      out.settings = data.settings ? await open_(key, data.settings, 'meta:settings') : { currency: 'AUD' };
+      out.settings = data.settings ? await open_(key, data.settings, 'meta:settings') : { currency: BASE_CURRENCY };
       return out;
     },
     async put(c, docs) {
@@ -247,6 +255,20 @@ const Store = (() => {
       for (const c of COLLECTIONS) docs[c] = await sealDocs(c, state[c]);
       docs.meta = [{ id: 'settings', ...(await seal(key, state.settings, 'meta:settings')) }];
       await api('POST', 'replace', { docs });
+    },
+    // change the passphrase: everything is re-encrypted here with the new key, then swapped in on the server in one go
+    async rekey(state, oldPass, newPass) {
+      needKey();
+      const old = await derive(oldPass, unb64(meta.salt), meta.iter);
+      if (old.t !== token) return false;
+      const salt = crypto.getRandomValues(new Uint8Array(16));
+      const { k, t } = await derive(newPass, salt, ITER);
+      const docs = {};
+      for (const c of COLLECTIONS) docs[c] = await Promise.all(state[c].map(async d => ({ id: d.id, ...(await seal(k, d, `${c}:${d.id}`)) })));
+      docs.meta = [{ id: 'settings', ...(await seal(k, state.settings, 'meta:settings')) }];
+      await api('POST', 'rekey', { salt: b64(salt), iter: ITER, check: await seal(k, { ok: 'trajectoryhub' }, 'meta:check'), auth: t, docs });
+      key = k; token = t; meta = { hasVault: true, salt: b64(salt), iter: ITER };
+      return true;
     },
     async exportBackup(state) {
       needKey();
@@ -288,12 +310,14 @@ function persist(fn) {
 
 const fmtCache = {};
 function money(v, compact) {
-  const cur = state?.settings?.currency || 'AUD';
-  const av = Math.abs(v), k = cur + (compact ? 'c' : '') + (av >= 1e6 ? 'm' : av >= 1e4 ? 'k' : av >= 1000 ? 'big' : '');
-  // compact millions keep two decimals ($1.46M rather than $1M)
-  fmtCache[k] ||= new Intl.NumberFormat(undefined, {
+  const cur = state?.settings?.currency || BASE_CURRENCY;
+  // compact lakhs/crores (₹2.37L) and millions ($1.46M) keep two decimals
+  const big = cur === 'INR' ? 1e5 : 1e6;
+  const av = Math.abs(v), k = cur + (compact ? 'c' : '') + (av >= big ? 'm' : av >= 1e4 ? 'k' : av >= 1000 ? 'big' : '');
+  // rupees use Indian grouping (₹12,34,567; compact ₹12L, ₹1.2Cr)
+  fmtCache[k] ||= new Intl.NumberFormat(cur === 'INR' ? 'en-IN' : undefined, {
     style: 'currency', currency: cur, currencyDisplay: 'narrowSymbol',
-    maximumFractionDigits: compact && av >= 1e6 ? 2 : compact || av >= 1000 ? 0 : 2,
+    maximumFractionDigits: compact && av >= big ? 2 : compact || av >= 1000 ? 0 : 2,
     notation: compact && av >= 10000 ? 'compact' : 'standard',
   });
   return fmtCache[k].format(v || 0);
@@ -1286,7 +1310,7 @@ function renderLmDetail(withControls = false) {
     </section>
     <ul class="lm-insights">
       ${first ? `<li>Of your next repayment on <b>${fmtD(first.date)}</b>, <b>${money(first.interest)}</b> goes to interest and <b>${money(first.principal)}</b> reduces the balance (${(first.principal / first.cash * 100).toFixed(0)}% principal).</li>` : ''}
-      ${!plus100.never && !scen.never ? `<li>Each extra <b>$100 a fortnight</b> saves <b>${money(scen.interest - plus100.interest)}</b> interest and finishes <b>${fmtDur(scen.n - plus100.n)}</b> sooner.</li>` : ''}
+      ${!plus100.never && !scen.never ? `<li>Each extra <b>${money(100, true)} a fortnight</b> saves <b>${money(scen.interest - plus100.interest)}</b> interest and finishes <b>${fmtDur(scen.n - plus100.n)}</b> sooner.</li>` : ''}
       ${!up1.never && !scen.never ? `<li>A <b>1% rate rise</b> adds <b>${money(up1.interest - scen.interest)}</b> interest${up1.n > scen.n ? ` and <b>${fmtDur(up1.n - scen.n)}</b>` : ''}. Keeping your payoff date would need about <b>${money(keep1)}</b> a fortnight.</li>` : ''}
       ${half && !half.never && !scen.never ? `<li>Paying <b>half the monthly repayment every fortnight</b> (${money(half.pay)}) makes 13 monthly repayments a year: <b>${money(scen.interest - half.interest)}</b> less interest, <b>${fmtDur(scen.n - half.n)}</b> sooner.</li>` : ''}
       ${sc.offset ? `<li>The <b>${money(sc.offset)}</b> offset balance cuts the interest-bearing balance to ${money(Math.max(0, +l.balance - sc.offset))}.</li>` : ''}
@@ -1938,7 +1962,7 @@ function renderCmDetail(withControls = false) {
     <ul class="lm-insights">
       ${first ? `<li>This fortnight the card charges about <b>${money(first.interest)}</b> interest${first.promo ? ' (promo rate)' : ''}, which is ${money(first.interest * 26, true)} a year at today's balance.</li>` : ''}
       <li class="${minOnly.never ? 'txt-bad' : ''}">Paying only the <b>minimum (${U.minPct}%)</b> would ${minOnly.never ? '<b>never clear the card</b> within 50 years' : `take <b>${fmtDur(minOnly.n)}</b> and cost <b>${money(minOnly.interest)}</b> in interest`}.${own && !base.never ? ` Your ${money(own)} a fortnight clears it in ${fmtDur(base.n)}${minOnly.never ? '' : `, saving ${money(minOnly.interest - base.interest)}`}.` : ''}</li>
-      ${!plus50.never && !scen.never && plus50.n < scen.n ? `<li>Each extra <b>$50 a fortnight</b> saves <b>${money(scen.interest - plus50.interest)}</b> and clears it <b>${fmtDur(scen.n - plus50.n)}</b> sooner.</li>` : ''}
+      ${!plus50.never && !scen.never && plus50.n < scen.n ? `<li>Each extra <b>${money(50, true)} a fortnight</b> saves <b>${money(scen.interest - plus50.interest)}</b> and clears it <b>${fmtDur(scen.n - plus50.n)}</b> sooner.</li>` : ''}
       ${lim && u >= 30 ? `<li>Paying down <b>${money(to30)}</b> brings utilisation under 30%, which lenders and credit scores favour.</li>` : ''}
       ${!btAlt.never && !scen.never ? `<li>${U.bt ? 'Without the' : 'A'} <b>${U.btMonths}-month balance transfer at ${U.btRate}%</b> (${U.btFee}% fee = ${money((+l.balance) * U.btFee / 100)})${U.bt ? ' you would pay' : ' would'} ${(U.bt ? cost(btAlt) - cost(scen) : cost(scen) - cost(btAlt)) >= 0 ? `${U.bt ? '' : 'save '}<b>${money(Math.abs(cost(scen) - cost(btAlt)))}</b>${U.bt ? ' more' : ''}` : `${U.bt ? '' : 'cost '}<b>${money(Math.abs(cost(scen) - cost(btAlt)))}</b>${U.bt ? ' less' : ' more'}`} in interest and fees. ${U.bt ? '' : 'Clear it before the promo ends or the standard rate applies.'}</li>` : ''}
       ${withSpend ? `<li>Your statements show about <b>${money(rate.perFn)}</b> of new purchases a fortnight. Keeping that up, ${withSpend.never ? '<b class="txt-bad">the balance never clears</b> at this repayment' : `the carried balance clears <b>${fmtD(withSpend.payoff, { month: 'short', year: 'numeric' })}</b> instead of ${fmtD(scen.payoff, { month: 'short', year: 'numeric' })}`}. <button type="button" class="linkish" data-cm-usespend="${rate.perFn.toFixed(2)}">Add it to the scenario</button></li>` : ''}
@@ -3089,7 +3113,7 @@ const minDraw = age => MIN_DRAW.find(([to]) => age < to)[1];
 const SUPER_PRODUCTS = { mysuper: 'MySuper', choice: 'Choice', smsf: 'SMSF' };
 const PAY_PERIODS = { weekly: ['week', 52], fortnightly: ['fortnight', 26], monthly: ['month', 12] };
 
-const isSuperType = t => !!t && (t.id === 'super' || t.id === 'pension' || /super|pension|retire|401|kiwisaver/i.test(t.name || ''));
+const isSuperType = t => SUPER_ON && !!t && (t.id === 'super' || t.id === 'pension' || /super|pension|retire|401|kiwisaver/i.test(t.name || ''));
 const superAccts = () => state.inflows.filter(i => isSuperType(typeRec('inflow', i.type)));
 const SUPER_DEFAULTS = { wage: 3, infl: 2.5, retReturn: 6.5, std: 'comfortable', household: 'auto', target: 0, endAge: 92 };
 const superCfg = () => ({ ...SUPER_DEFAULTS, ...(state.settings.superCfg || {}) });
@@ -3441,6 +3465,7 @@ const DEFAULT_RULES = [
 ];
 function mailCfg() {
   const m = state.settings.mail ||= { enabled: false, to: [], hide: false, rules: null };
+  if (m.rules) m.rules = m.rules.filter(r => RULE_TYPES[r.type]);
   if (!m.rules) m.rules = DEFAULT_RULES.map(r => ({ id: uid(), weekday: 1, monthday: 1, ...RULE_TYPES[r.type].params, ...r }));
   return m;
 }
@@ -3513,16 +3538,16 @@ function ruleFindings(r, day) {
 // render the email for some findings
 function mailCompose(r, items, when) {
   const T = RULE_TYPES[r.type], cfg = mailCfg(), link = location.origin + location.pathname;
-  const hide = s => (cfg.hide ? s.replace(/-?[$€£¥₹]\s?[\d,]+(\.\d+)?[kKmM]?|\b(A|US|C|S)\$\s?[\d,.]+/g, '•••') : s);
-  const subject = r.type === 'digest' ? `${T.icon} Trajectory Hub summary · ${fmtD(when, { weekday: 'short', day: 'numeric', month: 'short' })}`
+  const hide = s => (cfg.hide ? s.replace(/-?[$€£¥₹]\s?[\d,]+(\.\d+)?(Cr|[kKmMBTL])?|\b(A|US|C|S)\$\s?[\d,.]+/g, '•••') : s);
+  const subject = r.type === 'digest' ? `${T.icon} ${APP_NAME} summary · ${fmtD(when, { weekday: 'short', day: 'numeric', month: 'short' })}`
     : items.length === 1 ? `${T.icon} ${hide(items[0].text).slice(0, 110)}` : `${T.icon} ${T.label}: ${items.length} items`;
   const lines = items.map(i => hide(i.text));
-  const text = `${T.label}\n${T.describe(r)}\n\n${lines.map(l => (l.startsWith('  ') ? l : '• ' + l)).join('\n')}\n\nOpen Trajectory Hub: ${link}\n\nYou set up this email in Trajectory Hub → Settings (${freqText(r)}).`;
+  const text = `${T.label}\n${T.describe(r)}\n\n${lines.map(l => (l.startsWith('  ') ? l : '• ' + l)).join('\n')}\n\nOpen ${APP_NAME}: ${link}\n\nYou set up this email in ${APP_NAME} → Settings (${freqText(r)}).`;
   const html = `<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;max-width:560px;color:#0f172a">
     <h2 style="font-size:18px;margin:0 0 4px">${T.icon} ${esc(T.label)}</h2><p style="color:#64748b;margin:0 0 14px;font-size:13px">${esc(T.describe(r))}</p>
     <ul style="padding-left:18px;margin:0 0 16px;font-size:14px;line-height:1.5">${lines.map(l => (l.startsWith('  ') ? `<li style="list-style:none;margin-left:-4px;color:#334155">${esc(l.trim())}</li>` : `<li>${esc(l)}</li>`)).join('')}</ul>
-    <p><a href="${esc(link)}" style="color:#4f46e5">Open Trajectory Hub</a></p>
-    <p style="color:#94a3b8;font-size:12px">You set up this email in Trajectory Hub → Settings (${esc(freqText(r))}).</p></div>`;
+    <p><a href="${esc(link)}" style="color:#4f46e5">Open ${esc(APP_NAME)}</a></p>
+    <p style="color:#94a3b8;font-size:12px">You set up this email in ${esc(APP_NAME)} → Settings (${esc(freqText(r))}).</p></div>`;
   return { subject, text, html };
 }
 // every email the rules will send over the next few weeks
@@ -3590,6 +3615,14 @@ function renderSettings() {
       <div id="stStatus" class="st-status"><p class="muted">Checking the mail server…</p></div>
       <div class="st-actions"><button type="button" class="btn ghost sm" data-st-test>✉️ Send a test email</button><button type="button" class="btn ghost sm" data-st-sync>⟳ Re-plan emails now</button></div>
       <p class="form-note">Emails are planned ${MAIL_HORIZON} days ahead each time you unlock or change something, so open Trajectory Hub at least once a month to keep them coming. Queued emails wait on this server as plain text (the rest of your data stays encrypted); tick "Leave dollar amounts out" to keep figures out of them.</p></section>
+    <section class="card lm-card"><div class="lm-card-h"><h3>🔑 Vault passphrase</h3><small class="muted">${esc(APP_NAME)}</small></div>
+      <form class="cm-map st-grid" data-st-pass autocomplete="off">
+        <label class="field"><span>Current passphrase</span><input type="password" name="cur" autocomplete="current-password" required></label>
+        <label class="field"><span>New passphrase</span><input type="password" name="next" minlength="8" autocomplete="new-password" required></label>
+        <label class="field"><span>Confirm new passphrase</span><input type="password" name="again" minlength="8" autocomplete="new-password" required></label>
+        <div class="st-wide st-actions"><button type="submit" class="btn primary sm">Change passphrase</button></div>
+      </form>
+      <p class="form-note">Changes the passphrase for this portfolio only. Your data is re-encrypted in this browser with the new passphrase, so the server never sees either one. Anyone else who opens this portfolio needs the new passphrase. Backups made before the change still need the old passphrase to restore, so make a fresh backup afterwards.</p></section>
     <section class="card lm-card"><div class="lm-card-h"><h3>Alert rules</h3><button type="button" class="btn primary sm" data-st-add>＋ Add a rule</button></div>
       ${ed ? ruleForm(ed) : ''}
       <div class="lm-table-wrap"><table class="lm-table st-rules"><thead><tr><th>On</th><th>Condition</th><th>How often</th><th></th></tr></thead><tbody>
@@ -3684,6 +3717,24 @@ function wireSettings() {
       ui.ruleEdit = ed; rerender();
     }
   });
+  root.addEventListener('submit', async e => {
+    if (!on() || !e.target.matches('[data-st-pass]')) return;
+    e.preventDefault();
+    const f = e.target, btn = f.querySelector('button');
+    if (f.next.value.length < 8) return toast('Use at least 8 characters', 'error');
+    if (f.next.value !== f.again.value) return toast("The new passphrases don't match", 'error');
+    if (f.next.value === f.cur.value) return toast('Pick a different passphrase', 'error');
+    btn.disabled = true; btn.textContent = 'Re-encrypting…';
+    try {
+      await writeChain;           // let pending saves finish first
+      const ok = await Store.rekey(state, f.cur.value, f.next.value);
+      if (!ok) { toast('The current passphrase is wrong', 'error'); f.cur.select(); return; }
+      f.reset();
+      logActivity('🔑', 'Changed the vault passphrase', '#/settings');
+      toast('Passphrase changed. Make a fresh backup.');
+    } catch (err) { toast('Could not change the passphrase: ' + err.message, 'error'); }
+    finally { btn.disabled = false; btn.textContent = 'Change passphrase'; }
+  });
   root.addEventListener('submit', e => {
     if (!on() || !e.target.matches('[data-st-form]')) return;
     e.preventDefault();
@@ -3718,7 +3769,7 @@ function wireSettings() {
       b.disabled = true;
       try {
         const m = mailCompose({ type: 'digest', freq: 'event', time: '08:00' }, ruleFindings({ type: 'digest' }, todayDate()), new Date());
-        await Store.mail('POST', 'test', { to: cfg.to, subject: 'Trajectory Hub test email', text: 'Email alerts are working.\n\n' + m.text, html: m.html });
+        await Store.mail('POST', 'test', { to: cfg.to, subject: `${APP_NAME} test email`, text: 'Email alerts are working.\n\n' + m.text, html: m.html });
         toast(`Test email sent to ${cfg.to.join(', ')}`);
         logActivity('✉️', `Sent a test email to ${cfg.to.join(', ')}`, '#/settings');
       } catch (err) { toast(err.message, 'error'); }
@@ -3727,7 +3778,7 @@ function wireSettings() {
   });
 }
 
-const TOOLS = {
+const TOOLS_ALL = {
   loans: { title: 'Loan Manager', icon: '🏦', blurb: 'Track every loan in one place: balances, rates, payoff dates and the interest still to pay.' },
   cards: { title: 'Credit Card Manager', icon: '💳', blurb: 'Card balances, limits, payoff projections and spending analysis from CSV statements.' },
   bills: { title: 'Bill Manager', icon: '🧾', blurb: 'Bill costs, due dates, savings plans and payment checks from bank statements.' },
@@ -3735,6 +3786,7 @@ const TOOLS = {
   super: { title: 'Superannuation Manager', icon: '🦘', blurb: 'Super balances, contribution caps and a projection to retirement.' },
   settings: { title: 'Settings', icon: '⚙', blurb: 'Email alerts and other preferences.' },
 };
+const TOOLS = Object.fromEntries(Object.entries(TOOLS_ALL).filter(([k]) => SUPER_ON || k !== 'super'));
 function renderTool(page) {
   if (page === 'loans') return renderLoanManager();
   if (page === 'cards') return renderCardManager();
@@ -4269,7 +4321,9 @@ function makeGraph(cfg) {
   let gradSel = gradLayer.selectAll('linearGradient'), partSel = particleLayer.selectAll('circle'), hullSel = hullLayer.selectAll('g');
   let hoverId = null, selectedId = null, cardFor = null, needFit = true;
 
-  const zoom = d3.zoom().scaleExtent([0.12, 4]).on('zoom', e => { root.attr('transform', e.transform); placeCard(); });
+  // a hidden map has no size; keep the zoom maths finite so a transition running as you leave the page can't produce NaN
+  const zoom = d3.zoom().scaleExtent([0.12, 4]).extent(() => [[0, 0], [svgEl.clientWidth || 1, svgEl.clientHeight || 1]])
+    .on('zoom', e => { if (Number.isFinite(e.transform.k) && Number.isFinite(e.transform.x) && Number.isFinite(e.transform.y)) { root.attr('transform', e.transform); placeCard(); } });
   svg.call(zoom).on('dblclick.zoom', null);
   svg.on('click', e => { if (e.target === svgEl) cfg.onBackground(); });
 
@@ -5090,7 +5144,11 @@ async function onVaultSubmit(e) {
         if (docs.length) logActivity('💳', `Moved ${docs.length} credit card${docs.length > 1 ? 's' : ''} from Loans to Credit cards`, '#/master/cards');
       }
       // vaults made before the Superannuation Manager get the Superannuation account type once
-      if (!state.settings.superType && state.inflowTypes?.length) {
+      if (!SUPER_ON && state.inflowTypes?.some(t => t.id === 'super') && !state.inflows.some(i => i.type === 'super')) {
+        state.inflowTypes = state.inflowTypes.filter(t => t.id !== 'super');
+        persist(() => Store.remove('inflowTypes', 'super'));
+      }
+      if (SUPER_ON && !state.settings.superType && state.inflowTypes?.length) {
         state.settings.superType = true; persist(() => Store.saveSettings(state.settings));
         if (!state.inflowTypes.some(t => t.id === 'super')) {
           const ty = { id: 'super', name: 'Superannuation', icon: '🦘', createdAt: Date.now() };
@@ -5131,14 +5189,16 @@ function demoData() {
   const chk = I('Main Checking', 'checking', 0, 'monthly', 'Local Credit Union', 8450);
   const sav = I('High-Yield Savings', 'savings', 45, 'monthly', 'Online bank', 21800);
   I('Index Fund Brokerage', 'investment', 85, 'monthly', 'Brokerage', 64300);
-  const sup = I('Super Fund', 'super', 0, 'monthly', 'Industry fund · Balanced', 118500);
-  const psup = I('Partner Super', 'super', 0, 'monthly', 'Retail fund · Growth', 46200);
-  Object.assign(s.inflows.find(i => i.id === sup), { member: 'Alex', product: 'mysuper', perfTest: 'pass', payFreq: 'fortnightly', superSalary: 98000, sgRate: 12, sacrifice: 4000, personalDed: 0, personal: 0, carryForward: 0,
-    feeAdmin: 52, adminPct: 0.10, investPct: 0.55, insPremium: 610, returnPct: 7.2, birthYear: t.getFullYear() - 38, retireAge: 67 });
-  Object.assign(s.inflows.find(i => i.id === psup), { member: 'Sam', product: 'choice', perfTest: '', payFreq: 'monthly', superSalary: 54000, sgRate: 12, sacrifice: 0, personalDed: 0, personal: 1000, carryForward: 6500,
-    feeAdmin: 78, adminPct: 0.25, investPct: 0.85, insPremium: 340, returnPct: 7.0, birthYear: t.getFullYear() - 35, retireAge: 65 });
-  const osup = I('Old Employer Super', 'super', 0, 'monthly', 'Retail fund · Balanced', 8400);
-  Object.assign(s.inflows.find(i => i.id === osup), { member: 'Sam', product: 'mysuper', perfTest: 'fail', feeAdmin: 91, adminPct: 0.3, investPct: 0.9, insPremium: 180, returnPct: 6.2, birthYear: t.getFullYear() - 35, retireAge: 65 });
+  if (SUPER_ON) {
+    const sup = I('Super Fund', 'super', 0, 'monthly', 'Industry fund · Balanced', 118500);
+    const psup = I('Partner Super', 'super', 0, 'monthly', 'Retail fund · Growth', 46200);
+    Object.assign(s.inflows.find(i => i.id === sup), { member: 'Alex', product: 'mysuper', perfTest: 'pass', payFreq: 'fortnightly', superSalary: 98000, sgRate: 12, sacrifice: 4000, personalDed: 0, personal: 0, carryForward: 0,
+      feeAdmin: 52, adminPct: 0.10, investPct: 0.55, insPremium: 610, returnPct: 7.2, birthYear: t.getFullYear() - 38, retireAge: 67 });
+    Object.assign(s.inflows.find(i => i.id === psup), { member: 'Sam', product: 'choice', perfTest: '', payFreq: 'monthly', superSalary: 54000, sgRate: 12, sacrifice: 0, personalDed: 0, personal: 1000, carryForward: 6500,
+      feeAdmin: 78, adminPct: 0.25, investPct: 0.85, insPremium: 340, returnPct: 7.0, birthYear: t.getFullYear() - 35, retireAge: 65 });
+    const osup = I('Old Employer Super', 'super', 0, 'monthly', 'Retail fund · Balanced', 8400);
+    Object.assign(s.inflows.find(i => i.id === osup), { member: 'Sam', product: 'mysuper', perfTest: 'fail', feeAdmin: 91, adminPct: 0.3, investPct: 0.9, insPremium: 180, returnPct: 6.2, birthYear: t.getFullYear() - 35, retireAge: 65 });
+  }
   const fre = I('Freelance Design', 'freelance', 1400, 'monthly');
   const rent = I('Maple St Rental', 'rental', 1950, 'monthly');
 
@@ -5215,6 +5275,11 @@ async function boot() {
     $('#vaultSubmit').disabled = true;
     return;
   }
+  document.title = `${APP_NAME} — Cash Flow Network`;
+  $('.brand h1').textContent = REGION === 'IN' ? 'Trajectory Hub · India' : 'Trajectory Hub · Australia';
+  document.body.dataset.region = REGION;
+  if (!SUPER_ON) { $$('[href="#/super"]').forEach(a => a.remove()); delete RULE_TYPES.superCap; }
+  $('#vaultTitle').insertAdjacentHTML('beforebegin', `<span class="vault-region">${REGION === 'IN' ? '🇮🇳 India portfolio' : '🇦🇺 Australia portfolio'}</span>`);
   wire();
   try {
     const { hasVault, migrating } = await Store.init();

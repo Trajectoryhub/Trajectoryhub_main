@@ -5,10 +5,6 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
   <meta name="theme-color" content="#070b16" />
   <title>Trajectory</title>
-  <script>
-    // old links such as /#/cards still open the right page of Trajectory Hub
-    if (/^#\/./.test(location.hash)) location.replace('/hub' + location.hash);
-  </script>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Sora:wght@400;600;700&display=swap" rel="stylesheet" />
@@ -27,15 +23,23 @@
     <p>Your money tools, in one place.</p>
   </header>
   <ul class="apps">
-    <li>
+    <li data-app="au">
       <a class="app-card" href="/hub">
         <figure style="margin:0">
           <img src="img/trajectory-hub.svg" alt="Money flowing from income accounts to loans, cards and bills" width="480" height="300" />
-          <figcaption><b>Trajectory Hub</b><small>Map where every dollar flows: accounts, loans, cards, bills, insurance and super.</small></figcaption>
+          <figcaption><b>Trajectory Hub (Australia) <span class="tag">AUD</span></b><small>Your Australian portfolio: accounts, loans, cards, bills, insurance and super.</small></figcaption>
         </figure>
       </a>
     </li>
-    <li>
+    <li data-app="india">
+      <a class="app-card" href="/india/">
+        <figure style="margin:0">
+          <img src="img/trajectory-hub-india.svg" alt="Money flowing from salary and savings to loans, cards and bills, in rupees" width="480" height="300" />
+          <figcaption><b>Trajectory Hub (India) <span class="tag in">INR</span></b><small>Your Indian portfolio, kept separately: its own accounts, loans, cards and bills in rupees.</small></figcaption>
+        </figure>
+      </a>
+    </li>
+    <li data-app="stocks">
       <a class="app-card" href="/stocks">
         <figure style="margin:0">
           <img src="img/stock-analyzer.svg" alt="Rising share price chart" width="480" height="300" />
@@ -43,7 +47,17 @@
         </figure>
       </a>
     </li>
+    <li data-app="admin" hidden>
+      <a class="app-card" href="/admin">
+        <figure style="margin:0">
+          <img src="img/admin.svg" alt="Control panel with users, a shield and an activity log" width="480" height="300" />
+          <figcaption><b>Administration <span class="tag adm">Admin</span></b><small>Users, sign-in access, sessions, the sign-in log, portfolio passphrases and site settings.</small></figcaption>
+        </figure>
+      </a>
+    </li>
   </ul>
+  <p class="denied" id="denied" role="alert" hidden></p>
   <script src="home.js"></script>
+  <script src="idle.js"></script>
 </body>
 </html>
