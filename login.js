@@ -6,6 +6,8 @@
   const nextRaw = params.get('next') || '/';
   const next = (/^\/(?!\/)[\w./-]*$/.test(nextRaw) ? nextRaw : '/') + location.hash;
   let setupUser = '';
+  const su = document.getElementById('setupUrl');
+  if (su) su.textContent = `${location.protocol}//localhost${location.port ? ':' + location.port : ''}`;
 
   async function call(path, body) {
     const r = await fetch('api/auth/' + path, {

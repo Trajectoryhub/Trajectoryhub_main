@@ -83,6 +83,7 @@ STATIC = {
     '/img/admin.svg': 'img/admin.svg', '/img/trajectory-hub.svg': 'img/trajectory-hub.svg', '/img/trajectory-hub-india.svg': 'img/trajectory-hub-india.svg', '/img/stock-analyzer.svg': 'img/stock-analyzer.svg',
 }
 TYPES = {'.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml'}
+CERTS_DIR = os.path.join(ROOT, '.certs')     # cert.pem + key.pem for --tls (see deploy/make_cert.py)
 SMTP_FILE = os.path.expanduser(os.environ.get('TRAJECTORYHUB_SMTP', '~/.trajectoryhub/smtp.json'))
 EMAIL_RE = re.compile(r'^[^@\s<>,;"]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$')
 MAX_QUEUE = 500
@@ -274,10 +275,10 @@ def smtp_config():
     if not os.path.exists(SMTP_FILE):
         return None, f'No SMTP settings yet. Create {SMTP_FILE} (see README).'
     st = os.stat(SMTP_FILE)
-    if st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
+    if os.name != 'nt' and st.st_mode & (stat.S_IRWXG | stat.S_IRWXO):
         return None, f'{SMTP_FILE} can be read by other users. Run: chmod 600 {SMTP_FILE}'
     try:
-        with open(SMTP_FILE) as f:
+        with open(SMTP_FILE, encoding='utf-8') as f:
             c = json.load(f)
     except (OSError, ValueError) as e:
         return None, f'Could not read {SMTP_FILE}: {e}'
@@ -648,6 +649,12 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         prefix, path, full = self.portfolio_path()
+        if path == '/ca.crt' and not prefix:      # public: lets other devices trust this site's HTTPS certificate
+            ca = os.path.join(CERTS_DIR, 'ca.crt')
+            if not os.path.isfile(ca):
+                return self.send(404, b'Not found', 'text/plain; charset=utf-8')
+            with open(ca, 'rb') as f:
+                return self.send(200, f.read(), 'application/x-x509-ca-cert', {'Content-Disposition': 'attachment; filename="trajectory-hub-ca.crt"'})
         if prefix and not path:     # /india -> /india/ so its relative links resolve inside it
             return self.send(301, b'', 'text/plain; charset=utf-8', {'Location': prefix + '/'})
         if path.startswith('/api/'):
@@ -754,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.send(200, b'{"ok":true}', extra={'Set-Cookie': self.cookie('', 0)})
         if action in ('setup', 'setup/confirm'):
             # only from this Mac, and only before an account exists: nobody else on the network can claim it
-            need(self.is_local(), 'Set up the account on the computer running Trajectory Hub (open http://localhost:8642).', 403)
+            need(self.is_local(), 'Set up the account on the computer running Trajectory Hub, opening the site there at localhost.', 403)
             need(USER_RE.match(user), 'Use 3 to 40 letters, numbers, dots, dashes or @ for the username.')
             with db(DATABASE_URL) as conn:
                 need(not conn.execute('SELECT EXISTS (SELECT 1 FROM users)').fetchone()[0], 'An account already exists. Sign in instead.', 409)
@@ -1141,7 +1148,13 @@ class Handler(BaseHTTPRequestHandler):
 class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 256
+    allow_reuse_address = os.name != 'nt'
     tls = None
+
+    def server_bind(self):
+        if os.name == 'nt':
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
+        super().server_bind()
 
     def get_request(self):
         sock, addr = self.socket.accept()
@@ -1155,18 +1168,37 @@ class Server(ThreadingHTTPServer):
         super().handle_error(request, client_address)
 
 
+def lan_addresses():
+    """This computer's IPv4 addresses on the local network (best effort)."""
+    ips = set()
+    with contextlib.suppress(OSError):
+        for info in socket.getaddrinfo(socket.gethostname(), None, socket.AF_INET):
+            ips.add(info[4][0])
+    with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as u:
+        u.connect(('192.0.2.1', 9))      # picks the outgoing interface; nothing is sent
+        ips.add(u.getsockname()[0])
+    return sorted(ip for ip in ips if not ip.startswith(('127.', '169.254.')))
+
+
 def main():
+    global CERTS_DIR
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--port', type=int, default=8642)
-    ap.add_argument('--tls', action='store_true', help='serve HTTPS on all interfaces using .certs/cert.pem')
+    ap.add_argument('--tls', action='store_true', help='serve HTTPS to the whole network using .certs/cert.pem and key.pem')
+    ap.add_argument('--pidfile', help='write the process id to this file (used by the Windows tools to stop the server)')
+    ap.add_argument('--certs', default=CERTS_DIR, help='folder holding cert.pem and key.pem (default: .certs)')
     ap.add_argument('--reset-login', action='store_true', help='delete the sign-in account and all sessions, then exit')
     args = ap.parse_args()
     if args.reset_login:
         ensure_database()
         with psycopg.connect(DATABASE_URL, connect_timeout=5) as conn:
             n = conn.execute('DELETE FROM users').rowcount
-        print(f'Removed {n} sign-in account(s). Open http://localhost:{args.port}/login on this Mac to set one up again.')
+        print(f'Removed {n} sign-in account(s). Open the site at localhost on this computer to set one up again.')
         return
+    CERTS_DIR = os.path.abspath(args.certs)
+    if args.pidfile:
+        with open(args.pidfile, 'w') as f:
+            f.write(str(os.getpid()))
     Handler.secure_cookies = args.tls
     try:
         for url in PORTFOLIOS.values():
@@ -1174,20 +1206,22 @@ def main():
             schema_ready[url].set()
     except psycopg.OperationalError as e:
         print(f'WARNING: PostgreSQL is not reachable ({str(e).splitlines()[0]}).\n'
-              f'         Start Postgres.app (or set DATABASE_URL). The site will connect once it is up.', flush=True)
+              f'         Start PostgreSQL (or set DATABASE_URL). The site will connect once it is up.', flush=True)
     host = '' if args.tls else '127.0.0.1'
     httpd = Server((host, args.port), Handler)
     scheme, name = 'http', 'localhost'
     if args.tls:
         ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         ctx.minimum_version = ssl.TLSVersion.TLSv1_2
-        ctx.load_cert_chain(os.path.join(ROOT, '.certs', 'cert.pem'), os.path.join(ROOT, '.certs', 'key.pem'))
+        ctx.load_cert_chain(os.path.join(CERTS_DIR, 'cert.pem'), os.path.join(CERTS_DIR, 'key.pem'))
         httpd.tls = ctx
-        scheme, name = 'https', os.uname().nodename
+        scheme, name = 'https', socket.gethostname()
     safe = psycopg.conninfo.conninfo_to_dict(DATABASE_URL)
     safe.pop('password', None)
     india = psycopg.conninfo.conninfo_to_dict(DATABASE_URL_INDIA).get('dbname')
     print(f'Trajectory Hub on {scheme}://{name}:{args.port}/  (PostgreSQL: {safe.get("host", "localhost")}/{safe.get("dbname")}, India: {india})', flush=True)
+    if args.tls:
+        print(f'  Other devices on the network: {", ".join(f"https://{ip}:{args.port}/" for ip in lan_addresses()) or "(no network address found)"}', flush=True)
     threading.Thread(target=mail_worker, daemon=True, name='mail').start()
     httpd.serve_forever()
 

@@ -224,3 +224,41 @@ Plain `http://<machine-name>` can't open the vault, because browsers only allow 
 Then open `https://<machine-name>.local:8643` (here: https://Krishnas-MacBook-Pro.local:8643). The browser warns about the certificate once per device; choose to continue. To stop the warning on this Mac, trust `.certs/cert.pem` in Keychain Access.
 
 Every address and device now shares the same vault, because the data lives in PostgreSQL rather than in each browser.
+
+To get rid of the warnings on every device, make a certificate with its own small certificate authority (needs `.venv/bin/pip install cryptography`), restart the server, then trust the authority once per device (see "Trusting the certificate on your devices" below):
+
+```bash
+.venv/bin/python deploy/make_cert.py
+```
+
+## Hosting on a Windows PC (for the whole network)
+
+Everything needed is in the **`prod_deploy`** folder: the app, double-click `.bat` files (no PowerShell needed), the Python packages for Windows (so it installs without internet) and a step-by-step guide, **`prod_deploy/README.txt`**. In short:
+
+1. On the Mac, export your data: `bash prod_deploy/mac/export-data.sh` (skip to start fresh).
+2. On the PC, install **Python 3.13** (tick "Add python.exe to PATH") and **PostgreSQL** (same major version as the Mac or newer; the Mac has 19).
+3. Copy `prod_deploy` to the PC, for example `C:\TrajectoryHub`, and put the two `.dump` files in its `import` folder.
+4. Right-click **`1-install.bat` → Run as administrator**. This sets up the Python packages, the database login, the HTTPS certificate, a firewall rule for private networks, start-at-boot and nightly backups.
+5. Right-click **`2-import-data.bat` → Run as administrator** (or, starting fresh, open `https://localhost:8643` on the PC and set up the first account). Then stop the server on the Mac.
+6. On other devices, open `https://<pc-name>:8643`. Once per device, open `/ca.crt` there and trust it, so there are no more warnings.
+
+`status.bat`, `start.bat`, `stop.bat`, `backup-now.bat`, `run-in-window.bat` and `uninstall.bat` cover everyday use. `README.txt` also has two alternatives if the background service or the `.bat` files don't work on your PC: running it in a window, and every step by hand in Command Prompt and the Windows settings screens.
+
+**Rebuild the package after changing the app:**
+
+```bash
+.venv/bin/python deploy/build_prod.py
+```
+
+The sources are `deploy/windows/` (the `.bat` files, `th_setup.py` and `README.txt`), `deploy/make_cert.py` and `deploy/export-data.sh`. `prod_deploy/` is generated and git-ignored.
+
+### Trusting the certificate on your devices
+
+Open `https://<pc-name>:8643/ca.crt` on each device once. The first time, you'll get a certificate warning; continue to download the file. Then:
+- **Windows:** open the file → Install Certificate → Local Machine → "Place all certificates in the following store" → **Trusted Root Certification Authorities**.
+- **Mac:** open the file (Keychain Access) → double-click "Trajectory Hub local CA" → Trust → **Always Trust**.
+- **iPhone / iPad:** Settings → Profile Downloaded → Install; then Settings → General → About → Certificate Trust Settings → turn on **Trajectory Hub local CA**.
+- **Android:** Settings → Security → Encryption & credentials → Install a certificate → **CA certificate** → choose the file.
+
+The authority only vouches for this server. Its private key (`certs\ca-key.pem`) never leaves the PC. Re-making the site certificate (new IP, or every two years) doesn't require trusting it again.
+
